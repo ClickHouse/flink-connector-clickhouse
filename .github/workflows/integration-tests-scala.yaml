@@ -7,12 +7,12 @@ on:
     paths-ignore:
       - '**.md'
       - 'LICENSE'
-      - 'examples/**'
+      - 'examples/maven/**'
   pull_request:
     paths-ignore:
       - '**.md'
       - 'LICENSE'
-      - 'examples/**'
+      - 'examples/maven/**'
 
 jobs:
   test-integration-tests-scala:
@@ -31,7 +31,21 @@ jobs:
           java-version: '17'
           distribution: 'adopt'
           architecture: x64
-          cache: 'sbt'
+      # setup-java's `cache: 'sbt'` uses an exact key with no fallback, so every
+      # *.sbt change (e.g. a release version bump) starts all legs from an empty
+      # cache. Same paths and key inputs as setup-java, plus a restore-keys prefix.
+      - name: Cache sbt dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.ivy2/cache
+            ~/.sbt
+            ~/.cache/coursier
+            !~/.sbt/*.lock
+            !~/**/ivydata-*.properties
+          key: sbt-${{ runner.os }}-${{ hashFiles('**/*.sbt', '**/project/build.properties', '**/project/**.scala', '**/project/**.sbt') }}
+          restore-keys: |
+            sbt-${{ runner.os }}-
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
       - name: Publish locally flink-connector-clickhouse-1.17
