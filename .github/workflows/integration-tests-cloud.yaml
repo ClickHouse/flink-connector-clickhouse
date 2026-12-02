@@ -63,16 +63,16 @@ jobs:
         run: ./gradlew :flink-connector-clickhouse-2.0.0:publishToMavenLocal
       - name: Generate Flink Covid App example 2.X
         working-directory: ./examples/maven/flink-v2/covid
-        run: mvn clean install
+        run: mvn clean install -Dclickhouse.sink.version="$(cat "$GITHUB_WORKSPACE/version.txt")"
       - name: Generate Flink Covid App example 1.17+
         working-directory: ./examples/maven/flink-v1.7/covid
-        run: mvn clean install
+        run: mvn clean install -Dclickhouse.sink.version="$(cat "$GITHUB_WORKSPACE/version.txt")"
       - name: Generate Flink SQL sink example 2.X
         working-directory: ./examples/maven/flink-v2/sql
-        run: mvn clean install
+        run: mvn clean install -Dclickhouse.sink.version="$(cat "$GITHUB_WORKSPACE/version.txt")"
       - name: Generate Flink SQL sink example 1.17+
         working-directory: ./examples/maven/flink-v1.7/sql
-        run: mvn clean install
+        run: mvn clean install -Dclickhouse.sink.version="$(cat "$GITHUB_WORKSPACE/version.txt")"
       - name: Execute Gradle 'integration-test' task
         env:
           CLICKHOUSE_VERSION: ${{ matrix.clickhouse }}
