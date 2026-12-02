@@ -60,6 +60,6 @@ jobs:
         uses: actions/create-release@v1
         with:
           tag_name: ${{ github.ref_name }}
-          release_name: ${{ steps.get_new_version.outputs.new_version }}
+          release_name: ${{ github.ref_name }}
           draft: true
           prerelease: false
