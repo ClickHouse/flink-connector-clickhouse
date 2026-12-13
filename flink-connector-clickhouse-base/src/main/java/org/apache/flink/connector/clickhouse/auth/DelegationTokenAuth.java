@@ -5,6 +5,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Objects;
 
 /** Per-client delegation-token state: the JWT in use and the auth-failure budget. */
@@ -41,6 +42,7 @@ public final class DelegationTokenAuth {
     public ResolvedCredentials awaitFirst() {
         try {
             applied = DelegationTokenBridge.await(waitTimeout);
+            LOG.info("Using ClickHouse delegation token (valid until {})", validUntil(applied));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted while waiting for ClickHouse delegation token", e);
@@ -76,10 +78,15 @@ public final class DelegationTokenAuth {
                         ? failureCountedAtNanos + retryBackoff.toNanos() - System.nanoTime() : 0;
             }
             if (backoffNanos > 0) {
+                LOG.info("ClickHouse rejected delegation token (valid until {}); waiting up to {} ms for a newer one "
+                        + "before retrying", validUntil(applied), Duration.ofNanos(backoffNanos).toMillis());
                 DelegationTokenBridge.awaitOther(applied, Duration.ofNanos(backoffNanos));
                 refresh(client);
             }
             if (applied.isExpired(System.currentTimeMillis())) {
+                LOG.info("ClickHouse delegation token (valid until {}) has expired; waiting up to {} for a renewed "
+                        + "one. If none arrives, the JobManager cannot reach the identity provider: check its log for "
+                        + "'Could not re-obtain the ClickHouse JWT'", validUntil(applied), waitTimeout);
                 apply(client, DelegationTokenBridge.await(waitTimeout));
             }
         } catch (InterruptedException e) {
@@ -92,7 +99,7 @@ public final class DelegationTokenAuth {
     private void apply(Client client, ResolvedCredentials credentials) {
         client.updateBearerToken(credentials.getJwt());
         applied = credentials;
-        LOG.info("Applied re-obtained ClickHouse delegation token {}", credentials);
+        LOG.info("Applied renewed ClickHouse delegation token (valid until {})", validUntil(credentials));
     }
 
     /**
@@ -106,12 +113,16 @@ public final class DelegationTokenAuth {
     public synchronized boolean onAuthFailure(ResolvedCredentials usedForRequest) {
         if (usedForRequest != null && usedForRequest.isExpired(System.currentTimeMillis())) {
             // Rejected because it expired (renewal is late, e.g. identity provider down), not misconfigured.
+            LOG.info("ClickHouse rejected expired delegation token (valid until {}); retrying the batch once a "
+                    + "renewed token arrives", validUntil(usedForRequest));
             return true;
         }
         ResolvedCredentials latest = DelegationTokenBridge.current();
         if (latest != null && latest != usedForRequest) {
             failureToken = latest;
             failures = 0;
+            LOG.info("ClickHouse rejected delegation token (valid until {}); retrying the batch with newer token "
+                    + "(valid until {})", validUntil(usedForRequest), validUntil(latest));
             return true;
         }
         long now = System.nanoTime();
@@ -119,11 +130,23 @@ public final class DelegationTokenAuth {
             failureToken = usedForRequest;
             failures = 0;
         } else if (failures > 0 && now - failureCountedAtNanos < retryBackoff.toNanos()) {
+            LOG.info("ClickHouse rejected delegation token (valid until {}) again within the {} ms backoff "
+                    + "(not counted, {}/{}); retrying the batch", validUntil(usedForRequest), retryBackoff.toMillis(),
+                    failures, MAX_AUTH_FAILURES_PER_TOKEN);
             return true;
         }
         failureCountedAtNanos = now;
         failures++;
-        return failures <= MAX_AUTH_FAILURES_PER_TOKEN;
+        if (failures > MAX_AUTH_FAILURES_PER_TOKEN) {
+            return false;
+        }
+        LOG.info("ClickHouse rejected delegation token (valid until {}) ({}/{}); retrying the batch",
+                validUntil(usedForRequest), failures, MAX_AUTH_FAILURES_PER_TOKEN);
+        return true;
+    }
+
+    private static Instant validUntil(ResolvedCredentials credentials) {
+        return credentials == null ? null : Instant.ofEpochMilli(credentials.getValidUntilMillis());
     }
 
     /** Resets the auth-failure budget after a successful insert. */

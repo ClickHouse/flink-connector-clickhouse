@@ -1,6 +1,7 @@
 package org.apache.flink.connector.clickhouse.auth;
 
 import java.io.Serializable;
+import java.time.Instant;
 import java.util.Objects;
 
 /**
@@ -37,7 +38,7 @@ public final class ResolvedCredentials implements Serializable {
 
     @Override
     public String toString() {
-        String shown = jwt == null || jwt.length() <= 4 ? "****" : jwt.substring(0, 4) + "…";
-        return "ResolvedCredentials{jwt=" + shown + ", validUntilMillis=" + validUntilMillis + '}';
+        // Never include the JWT: this is what the logs print.
+        return "ResolvedCredentials{validUntil=" + Instant.ofEpochMilli(validUntilMillis) + '}';
     }
 }
