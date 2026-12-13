@@ -50,7 +50,7 @@ Maven
 <dependency>
     <groupId>com.clickhouse.flink</groupId>
     <artifactId>flink-connector-clickhouse-2.0.0</artifactId>
-    <version>0.2.0</version>
+    <version>0.3.0</version>
     <classifier>all</classifier>
 </dependency>
 ```
@@ -63,7 +63,7 @@ Maven
 <dependency>
     <groupId>com.clickhouse.flink</groupId>
     <artifactId>flink-connector-clickhouse-1.17</artifactId>
-    <version>0.2.0</version>
+    <version>0.3.0</version>
     <classifier>all</classifier>
 </dependency>
 ```
@@ -236,18 +236,20 @@ planning naming the column and both types.
 | `CHAR` / `VARCHAR` / `STRING` | `String`, `FixedString(n)`, `UUID`, `JSON` | `FixedString` length checked in UTF-8 bytes per record, whatever the declared Flink length (Flink does not enforce it by default); `UUID` text checked per record |
 | `DATE` | `Date`, `Date32` | range-checked per record: `Date` 1970-01-01..2149-06-06, `Date32` 1900-01-01..2299-12-31 |
 | `TIMESTAMP(p)` / `TIMESTAMP_LTZ(p)` | `DateTime` (`p = 0`), `DateTime64(s >= p)` | range-checked per record: `DateTime` 1970-01-01..2106-02-07, `DateTime64` 1900-01-01..2299-12-31 (2262-04-11 at scale 9). Flink's default `TIMESTAMP` is precision 6 — declare `TIMESTAMP(3)` for `DateTime64(3)`. `TIMESTAMP` is a wall clock in `sink.timezone`; `TIMESTAMP_LTZ` an instant |
-| `ARRAY<t>` | `Array(T)` | only `Array(Nullable(T))` can carry nested NULLs |
-| `MAP<k, v>` | `Map(K, V)` | string/integer/decimal keys except `UInt64`; values not `Nullable` |
-| `MULTISET<t>` | `Map(T, I)` for any integer `I` | counts become the values; the value type must not be `Nullable`. A count is a non-negative `INT`, so `Int32`/`UInt32` and wider always fit; `Int8`, `Int16`, `UInt8`, `UInt16` are range-checked per record and rejected under `sink.strict-numeric-mapping` |
-| `ROW<...>` | `Tuple(...)` | positional — a ROW whose field names are a named Tuple's element names in another order is rejected at planning; fields/elements not nullable |
+| `ARRAY<t>` | `Array(T)` | nullable elements need `Array(Nullable(T))` |
+| `MAP<k, v>` | `Map(K, V)` | string/integer/decimal keys except `UInt64`; nullable values need `Map(K, Nullable(V))` |
+| `MULTISET<t>` | `Map(T, I)` for any integer `I` | counts become the values; `I` may be `Nullable`. A count is a non-negative `INT`, so `Int32`/`UInt32` and wider always fit; `Int8`, `Int16`, `UInt8`, `UInt16` are range-checked per record and rejected under `sink.strict-numeric-mapping` |
+| `ROW<...>` | `Tuple(...)` | positional — a ROW whose field names are a named Tuple's element names in another order is rejected at planning; nullable fields need `Nullable` elements |
 
 Unsupported: `BINARY`/`VARBINARY`, `TIME`, `TIMESTAMP WITH TIME ZONE`, `INTERVAL`; ClickHouse
 `Enum` (#43), `Variant` (#60), `Time` (#91), `IPv4/6`, `Dynamic`, geo — exclude such columns
 and let server defaults fill them.
 
-Everywhere: nullable Flink columns need `Nullable(...)` targets — except `Nullable(UInt8/16/32/64)`,
-blocked until issue #144 — and composites must be `NOT NULL`. `LowCardinality` is transparent;
-`SimpleAggregateFunction(f, T)` matches as `T`, top-level only.
+Everywhere: nullable Flink columns need `Nullable(...)` targets — except top-level
+`Nullable(UInt8/16/32/64)` columns, blocked until issue #144 — and composites must be `NOT NULL`
+(a nested `ROW` may be nullable against ClickHouse's experimental `Nullable(Tuple(...))`).
+`LowCardinality` is transparent; `SimpleAggregateFunction(f, T)` matches as `T`, top-level only (ClickHouse
+does not aggregate it inside a composite).
 
 Notes for SQL users:
 - Operator names are planner-generated (e.g. `Sink: ch_events[3]`), which affects metric
@@ -344,6 +346,32 @@ Our Sink is built on top of Flink’s `AsyncSinkBase`
 | maxBatchSizeInBytes      | The maximum size (in bytes) a batch may become. All batches sent will be smaller than or equal to this size                                                              | N/A        |
 | maxTimeInBufferMS         | The maximum time a record may stay in the sink before being flushed                                                                 | N/A        |
 | maxRecordSizeInBytes         | The maximum record size that the sink will accept, records larger than this will be automatically rejected                                                                 | N/A        |
+
+### Rate limiting strategy
+
+By default, throughput is governed by Flink's default congestion-control `RateLimitingStrategy`. Use
+`ClickHouseClientConfig#setRateLimitingStrategySupplier` to supply your own `RateLimitingStrategy` instead,
+e.g. to tune ingestion for a smaller cluster:
+
+```java
+ClickHouseClientConfig clickHouseClientConfig = new ClickHouseClientConfig(url, username, password, database, table);
+clickHouseClientConfig.setRateLimitingStrategySupplier(() ->
+        CongestionControlRateLimitingStrategy.builder()
+                .setMaxInFlightRequests(maxInFlightRequests)
+                .setInitialMaxInFlightMessages(maxBatchSize)
+                .setScalingStrategy(AIMDScalingStrategy.builder(maxBatchSize)
+                        .setIncreaseRate(10)
+                        .setDecreaseFactor(0.5)
+                        .build())
+                .build());
+```
+
+A supplier is required (rather than a strategy instance) because `RateLimitingStrategy` isn't
+`Serializable` — the `SerializableSupplier` is what gets shipped to task managers, and each writer calls
+`get()` locally to construct its own strategy instance.
+
+Note: once a strategy is supplied, the sink's `maxInFlightRequests` no longer applies (only the default
+strategy enforces it). Set any in-flight limit on your strategy instead, as in the example above.
 
 ### Sink Metrics
 

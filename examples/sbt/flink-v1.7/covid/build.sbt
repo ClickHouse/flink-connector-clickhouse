@@ -5,7 +5,7 @@ organization := "clickhouse"
 version := "1.0"
 
 val flinkVersion = "1.17.2"
-val clickHouseConnectorVersion = "0.2.0"
+val clickHouseConnectorVersion = "0.3.0"
 
 resolvers += "Local Maven Repository" at "file://" + Path.userHome.absolutePath + "/.m2/repository"
 

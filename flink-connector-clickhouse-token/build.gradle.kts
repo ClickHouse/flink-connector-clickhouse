@@ -7,7 +7,7 @@ plugins {
     `maven-publish`
     java
     signing
-    id("com.gradleup.nmcp") version "0.0.8"
+    id("com.gradleup.nmcp")
 }
 
 val sinkVersion: String by rootProject.extra
@@ -82,13 +82,5 @@ signing {
     if (signingKey != null && signingPassword != null) {
         useInMemoryPgpKeys(signingKey, signingPassword)
         sign(publishing.publications["maven"])
-    }
-}
-
-nmcp {
-    publish("maven") {
-        username = System.getenv("NMCP_USERNAME")
-        password = System.getenv("NMCP_PASSWORD")
-        publicationType = "USER_MANAGED"
     }
 }

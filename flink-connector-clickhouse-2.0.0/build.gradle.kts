@@ -12,11 +12,11 @@ plugins {
     scala
     java
     signing
-    id("com.gradleup.nmcp") version "0.0.8"
-    id("com.gradleup.shadow") version "9.0.2"
+    id("com.gradleup.nmcp")
+    id("com.gradleup.shadow") version "9.6.1"
 }
 
-val scalaVersion = "2.13.12"
+val scalaVersion = "2.13.18"
 val sinkVersion: String by rootProject.extra
 val clickhouseVersion: String by rootProject.extra
 
@@ -89,8 +89,8 @@ dependencies {
     testImplementation("org.testcontainers:testcontainers:${project.extra["testContainersVersion"]}")
     testImplementation("org.testcontainers:clickhouse:${project.extra["testContainersClickHouseVersion"]}")
     testImplementation("org.scala-lang:scala-library:$scalaVersion")
-    testImplementation("org.scalatest:scalatest_2.13:3.2.19")
-    testRuntimeOnly("org.scalatestplus:junit-4-13_2.13:3.2.18.0")
+    testImplementation("org.scalatest:scalatest_2.13:3.2.20")
+    testRuntimeOnly("org.scalatestplus:junit-4-13_2.13:3.2.20.0")
 //    testRuntimeOnly("org.pegdown:pegdown:1.6.0") // sometimes required by ScalaTest
 }
 
@@ -250,13 +250,5 @@ signing {
     if (signingKey != null && signingPassword != null) {
         useInMemoryPgpKeys(signingKey, signingPassword)
         sign(publishing.publications["maven"])
-    }
-}
-
-nmcp {
-    publish("maven") {
-        username = System.getenv("NMCP_USERNAME")
-        password = System.getenv("NMCP_PASSWORD")
-        publicationType = "USER_MANAGED"
     }
 }
