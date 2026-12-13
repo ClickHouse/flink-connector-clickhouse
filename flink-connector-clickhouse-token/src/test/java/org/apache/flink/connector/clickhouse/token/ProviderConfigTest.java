@@ -126,6 +126,15 @@ class ProviderConfigTest {
     }
 
     @Test
+    void warnsWhenInternalSslIsOff() {
+        assertTrue(ProviderConfig.parse(oauth()).plaintextRpcWarning().orElseThrow(AssertionError::new)
+                .contains("clear text"));
+        Map<String, String> m = oauth();
+        m.put("security.ssl.internal.enabled", "true");
+        assertFalse(ProviderConfig.parse(m).plaintextRpcWarning().isPresent());
+    }
+
+    @Test
     void allowInsecureHttpMustBeABoolean() {
         Map<String, String> m = oauth();
         m.put(PREFIX + "oauth.allow-insecure-http", "yes");

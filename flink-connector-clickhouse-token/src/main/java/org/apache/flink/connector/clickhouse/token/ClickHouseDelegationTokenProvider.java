@@ -58,6 +58,7 @@ public class ClickHouseDelegationTokenProvider implements DelegationTokenProvide
                 config.getClientSecret(), config.getClientAuthMethod(), config.getScope(), config.getAudience(),
                 config.getRequestTimeout(), initialBackoff, http, clock);
         config.insecureEndpointWarning().ifPresent(LOG::warn);
+        config.plaintextRpcWarning().ifPresent(LOG::warn);
         LOG.info("ClickHouse delegation token provider initialized: token endpoint {}",
                 ProviderConfig.displayable(config.getTokenEndpoint()));
     }

@@ -33,6 +33,7 @@ public final class ProviderConfig {
     private Duration requestTimeout;
     private Duration retryInterval;
     private double renewalRatio;
+    private boolean internalSslEnabled;
 
     /** How the client id and secret reach the token endpoint (RFC 6749 §2.3.1). */
     public enum ClientAuthMethod {
@@ -65,6 +66,7 @@ public final class ProviderConfig {
             return c;
         }
         c.active = true;
+        c.internalSslEnabled = SecurityOptions.isInternalSSLEnabled(configuration);
         c.allowInsecureHttp = bool(conf, "oauth.allow-insecure-http");
         c.tokenEndpoint = tokenEndpointUri("oauth.token-endpoint", endpoint, c.allowInsecureHttp);
         c.clientId = required(conf, "oauth.client-id");
@@ -89,6 +91,16 @@ public final class ProviderConfig {
         return Optional.of("The OAuth token endpoint " + displayable(tokenEndpoint) + " uses plain http:// ("
                 + PREFIX + "oauth.allow-insecure-http=true): the client secret and the issued ClickHouse JWTs "
                 + "travel unencrypted. Use https:// outside of isolated test environments.");
+    }
+
+    /** A warning if Flink sends the JWTs to the TaskManagers over plaintext RPC; empty otherwise. */
+    public Optional<String> plaintextRpcWarning() {
+        if (!active || internalSslEnabled) {
+            return Optional.empty();
+        }
+        return Optional.of(SecurityOptions.SSL_INTERNAL_ENABLED.key() + " is false: the ClickHouse JWTs are sent in "
+                + "clear text between the JobManager and the TaskManagers. Enable internal SSL unless that network "
+                + "is trusted.");
     }
 
     /** scheme://host[:port]/path: safe for logs and exception messages (no userinfo, query or fragment). */
