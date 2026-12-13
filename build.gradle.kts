@@ -129,4 +129,5 @@ nmcpAggregation {
 dependencies {
     nmcpAggregation(project(":flink-connector-clickhouse-1.17"))
     nmcpAggregation(project(":flink-connector-clickhouse-2.0.0"))
+    nmcpAggregation(project(":flink-connector-clickhouse-token"))
 }
