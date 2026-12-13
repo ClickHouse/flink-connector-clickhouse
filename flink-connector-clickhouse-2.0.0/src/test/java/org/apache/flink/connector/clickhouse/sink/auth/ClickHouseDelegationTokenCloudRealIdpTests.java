@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class ClickHouseDelegationTokenCloudRealIdpTests extends FlinkClusterTestsForAuth {
 
     private static final int ROWS = 400;
-    private static final long TARGET_RENEWAL_SECONDS = 40;
+    private static final long TARGET_RENEWAL_SECONDS = 50;
 
     private static String url;
     private static String database;
@@ -62,7 +62,7 @@ class ClickHouseDelegationTokenCloudRealIdpTests extends FlinkClusterTestsForAut
         ClickHouseServerForTests.executeSql("CREATE TABLE `" + database + "`.`" + table
                 + "` (id UInt64, payload String) ENGINE = MergeTree ORDER BY id");
 
-        // Renew about every 40s whatever lifetime the identity provider issues (24h tokens need a tiny
+        // Renew about every 50s whatever lifetime the identity provider issues (24h tokens need a tiny
         // ratio to rotate during the run; 60s tokens must not get one, or Flink re-requests in a loop).
         String ratio = env("CLICKHOUSE_CLOUD_OAUTH_RENEWAL_RATIO",
                 String.valueOf(Math.min(0.75, TARGET_RENEWAL_SECONDS / (double) probeTokenLifetimeSeconds())));
