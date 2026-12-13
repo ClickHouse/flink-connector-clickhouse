@@ -52,7 +52,7 @@ public class Utils {
         handleException(e, false);
     }
 
-    /** True for ClickHouse 516/720, or a bare HTTP 401/403 without a ClickHouse code (a proxy in front of it). */
+    /** True for ClickHouse 516/720. */
     public static boolean isAuthenticationFailure(Throwable e) {
         Exception rootCause = Utils.getRootCause(e, true);
         return rootCause instanceof ServerException && isAuthenticationFailure((ServerException) rootCause);
@@ -60,11 +60,7 @@ public class Utils {
 
     private static boolean isAuthenticationFailure(ServerException e) {
         int code = e.getCode();
-        if (code == 516 || code == 720) {
-            return true;
-        }
-        int httpStatus = e.getTransportProtocolCode();
-        return code == ServerException.CODE_UNKNOWN && (httpStatus == 401 || httpStatus == 403);
+        return code == 516 || code == 720;
     }
 
     /**
