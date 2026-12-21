@@ -54,7 +54,8 @@ class ClickHouseDelegationTokenTests extends FlinkClusterTestsForAuth {
     }
 
     @AfterAll
-    static void stopFakes() {
+    static void stopFakes() throws InterruptedException {
+        stopCluster();
         if (clickhouse != null) {
             clickhouse.close();
         }
