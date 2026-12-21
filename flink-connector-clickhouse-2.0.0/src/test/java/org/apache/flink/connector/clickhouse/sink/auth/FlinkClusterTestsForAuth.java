@@ -30,6 +30,8 @@ abstract class FlinkClusterTestsForAuth {
 
     protected static final String PROVIDER_PREFIX = "security.delegation.token.provider.clickhouse.";
 
+    private static final long TOKEN_RENEWAL_WAIT_MILLIS = 60_000;
+
     private static boolean clusterStarted;
 
     /** Environment variable, trimmed; {@code null} if unset or blank. */
@@ -76,13 +78,23 @@ abstract class FlinkClusterTestsForAuth {
 
     /** Runs after the subclass's own {@code @AfterAll}. */
     @AfterAll
-    static void stopCluster() {
+    static void stopCluster() throws InterruptedException {
         // Only stop the cluster this class started: a skipped setUp must not stop another class's cluster twice.
         if (clusterStarted) {
+            awaitTokenRenewal();
             EmbeddedFlinkClusterForTests.tearDown();
             clusterStarted = false;
         }
         ClickHouseCredentialsHolder.reset();
+    }
+
+    private static void awaitTokenRenewal() throws InterruptedException {
+        ClickHouseCredentials current = ClickHouseCredentialsHolder.get();
+        long deadline = System.currentTimeMillis() + TOKEN_RENEWAL_WAIT_MILLIS;
+        while (ClickHouseCredentialsHolder.get() == current && System.currentTimeMillis() < deadline) {
+            Thread.sleep(100);
+        }
+        Thread.sleep(1_000);
     }
 
     /** The MiniCluster's environment (Flink 2.x test utilities). */
