@@ -89,7 +89,7 @@ dependencies {
     testImplementation("org.testcontainers:clickhouse:${project.extra["testContainersClickHouseVersion"]}")
     testImplementation("org.scala-lang:scala-library:$scalaVersion")
     testImplementation("org.scalatest:scalatest_2.13:3.2.20")
-    testImplementation("org.json:json:20260814")
+    testImplementation("org.json:json:20261213")
     testRuntimeOnly("org.scalatestplus:junit-4-13_2.13:3.2.20.0")
 }
 
