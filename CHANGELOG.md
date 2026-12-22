@@ -1,3 +1,6 @@
+## 0.4.0
+* Add Flink delegation token support for ClickHouse Cloud JWT auth (DataStream API only) via the new `flink-connector-clickhouse-token` module https://github.com/ClickHouse/flink-connector-clickhouse/pull/172
+
 ## 0.3.0
 * Add Table API / Flink SQL sink support https://github.com/ClickHouse/flink-connector-clickhouse/pull/165
 * Upgrade the ClickHouse Java client (client-v2) to 0.11.1 — restores schema introspection on ClickHouse 26.8+ and compressed reads on 26.9+
