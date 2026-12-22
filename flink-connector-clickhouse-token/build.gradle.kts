@@ -16,7 +16,7 @@ val sinkVersion: String by rootProject.extra
 val flinkTokenApiVersion = "1.17.2"
 // Jackson as shaded and shipped by Flink 1.17 in flink-dist (lib/). The package
 // org.apache.flink.shaded.jackson2.* is the same in every supported Flink version; never bundled here.
-val flinkShadedJacksonVersion = "2.13.4-16.1"
+val flinkShadedJacksonVersion = "2.13.4-16.2"
 
 repositories {
     mavenCentral()
