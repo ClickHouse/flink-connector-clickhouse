@@ -36,6 +36,11 @@ tasks.withType<JavaCompile> {
     options.release.set(11)
 }
 
+// Maven Central rejects a plain jar without a javadoc jar.
+java {
+    withJavadocJar()
+}
+
 val sourcesJar by tasks.registering(Jar::class) {
     archiveClassifier.set("sources")
     from(sourceSets.main.get().allSource)
