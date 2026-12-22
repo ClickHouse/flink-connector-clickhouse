@@ -1,4 +1,4 @@
-## Unreleased
+## 0.3.0
 * Add Table API / Flink SQL sink support https://github.com/ClickHouse/flink-connector-clickhouse/pull/165
 * Upgrade the ClickHouse Java client (client-v2) to 0.11.1 — restores schema introspection on ClickHouse 26.8+ and compressed reads on 26.9+
 * The User-Agent follows the ClickHouse client format, `Flink-ClickHouse-Sink/<version> clickhouse-java-v2/<version> (fv:flink/<version>; api:datastream|table; lv:java/<jvm>; os:<os>; hc:<http client>)`; the Scala version tag is dropped
