@@ -1,6 +1,6 @@
 ## Unreleased
 * DataStream API: writes `Time` and `Time64` columns from `Duration` or `LocalTime` (ClickHouse 25.6+)
-* Checkpoints that hold buffered `Time` or `Time64` rows can't be restored by 0.3.0
+* Checkpoints that hold buffered `Time` or `Time64` rows can't be restored by 0.3.0 or 0.4.0
 
 ## 0.4.0
 * Add Flink delegation token support for ClickHouse Cloud JWT auth (DataStream API only) via the new `flink-connector-clickhouse-token` module https://github.com/ClickHouse/flink-connector-clickhouse/pull/172
