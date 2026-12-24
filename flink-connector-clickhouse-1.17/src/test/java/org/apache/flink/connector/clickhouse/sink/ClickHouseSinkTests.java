@@ -1,6 +1,8 @@
 package org.apache.flink.connector.clickhouse.sink;
 
+import com.clickhouse.client.api.Client;
 import com.clickhouse.client.api.metadata.TableSchema;
+import com.clickhouse.client.api.query.GenericRecord;
 import com.clickhouse.config.BatchFailureStrategy;
 import com.clickhouse.config.RetryPolicy;
 import com.clickhouse.data.ClickHouseFormat;
@@ -23,6 +25,7 @@ import org.apache.flink.connector.file.src.FileSource;
 import org.apache.flink.connector.file.src.reader.TextLineInputFormat;
 import org.apache.flink.connector.test.FlinkClusterTests;
 import org.apache.flink.connector.test.embedded.clickhouse.ClickHouseServerForTests;
+import org.apache.flink.connector.test.embedded.clickhouse.ClickHouseTestHelpers;
 import org.apache.flink.core.execution.JobClient;
 import org.apache.flink.core.fs.Path;
 import org.apache.flink.streaming.api.datastream.DataStream;
@@ -437,7 +440,46 @@ public class ClickHouseSinkTests extends FlinkClusterTests {
 
         // verify all rows landed after retries succeeded
         int rows = ClickHouseServerForTests.countRows(tableName);
-        Assertions.assertEquals(EXPECTED_ROWS, rows);
+        Assertions.assertEquals(EXPECTED_ROWS, rows, () -> rowCountDiagnostics(tableName));
+    }
+
+    private static String rowCountDiagnostics(String tableName) {
+        String table = "`" + getDatabase() + "`.`" + tableName + "`";
+        String duplicatedBlocks = "SELECT _block_number FROM " + table + " WHERE longPrimitive IN (SELECT longPrimitive FROM "
+                + table + " GROUP BY longPrimitive HAVING count() > 1)";
+        String newParts = " FROM system.part_log WHERE database = '" + getDatabase() + "' AND table = '" + tableName
+                + "' AND event_type = 'NewPart' AND toUInt64(splitByChar('_', part_name)[2]) IN (" + duplicatedBlocks + ")";
+        String inserts = " FROM system.query_log WHERE has(tables, '" + getDatabase() + "." + tableName
+                + "') AND query_kind = 'Insert' AND type != 'QueryStart'";
+        StringBuilder out = new StringBuilder();
+        try (Client client = ClickHouseTestHelpers.getClient(getHost(), getPort(), false, getUsername(), getPassword())) {
+            ClickHouseServerForTests.executeSql("SYSTEM FLUSH LOGS");
+            appendRows(out, client, "server version", "SELECT version()");
+            appendRows(out, client, "duplicated keys (longPrimitive, copies, insert blocks)",
+                    "SELECT longPrimitive, count(), groupArray(_block_number) FROM " + table
+                            + " GROUP BY longPrimitive HAVING count() > 1 ORDER BY longPrimitive LIMIT 20");
+            appendRows(out, client, "inserted parts holding them (time, part, rows, query_id)",
+                    "SELECT event_time_microseconds, part_name, rows, query_id" + newParts + " ORDER BY 1");
+            appendRows(out, client, "those inserts (time, query_id, type, code, written_rows, ms, exception)",
+                    "SELECT event_time_microseconds, query_id, type, exception_code, written_rows, query_duration_ms,"
+                            + " substring(exception, 1, 300) FROM system.query_log WHERE type != 'QueryStart'"
+                            + " AND query_id IN (SELECT query_id" + newParts + ") ORDER BY 1");
+            appendRows(out, client, "all inserts (type, code, written_rows, count)",
+                    "SELECT type, exception_code, written_rows, count()" + inserts + " GROUP BY ALL ORDER BY ALL");
+        } catch (Exception e) {
+            out.append("\ndiagnostics failed: ").append(e);
+        }
+        return out.toString();
+    }
+
+    private static void appendRows(StringBuilder out, Client client, String title, String sql) {
+        out.append('\n').append(title).append(':');
+        for (GenericRecord row : client.queryAll(sql)) {
+            out.append("\n  ");
+            for (int i = 1; i <= row.getSchema().getColumns().size(); i++) {
+                out.append(i > 1 ? " | " : "").append(row.getString(i));
+            }
+        }
     }
 
     @Test
