@@ -536,16 +536,24 @@ public final class ClickHouseTypeMapper {
 
     private static ValueConverter buildEnumConverter(
             ClickHouseColumn target, String columnPathText) {
+        String[] names = target.getEnumConstants().getNames();
+        int[] values = target.getEnumConstants().getValues();
+        Map<String, Integer> enumValues = new LinkedHashMap<>();
+        for (int i = 0; i < names.length; i++) {
+            enumValues.put(names[i], values[i]);
+        }
+        Map<String, Integer> immutableEnumValues = Map.copyOf(enumValues);
+        String targetType = target.getDataType().name();
+
         return value -> {
             String label = value.toString();
-            try {
-                return target.getEnumConstants().value(label);
-            } catch (IllegalArgumentException e) {
+            Integer enumValue = immutableEnumValues.get(label);
+            if (enumValue == null) {
                 throw new IllegalArgumentException(
                         "Column '" + columnPathText + "': unknown "
-                                + target.getDataType() + " label: " + label,
-                        e);
+                                + targetType + " label: " + label);
             }
+            return enumValue;
         };
     }
 

@@ -1,5 +1,8 @@
 package org.apache.flink.connector.clickhouse.table.schema;
 
+import java.io.ByteArrayOutputStream;
+import java.io.ObjectOutputStream;
+
 import com.clickhouse.data.ClickHouseColumn;
 
 import org.apache.flink.connector.clickhouse.table.data.ValueConverter;
@@ -377,6 +380,18 @@ class ClickHouseTypeMapperTest {
         assertEquals(2, enum8.convert(StringData.fromString("DONE")));
         assertEquals(1000, enum16.convert(StringData.fromString("PENDING")));
         assertEquals(2000, enum16.convert(StringData.fromString("DONE")));
+    }
+
+    @Test
+    void enumConverterIsSerializable() throws Exception {
+        ValueConverter converter = ClickHouseTypeMapper.converterFor(
+                new VarCharType(false, VarCharType.MAX_LENGTH),
+                col("Enum8('PENDING' = 1, 'DONE' = 2)"), LENIENT, "status");
+
+        try (ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+             ObjectOutputStream output = new ObjectOutputStream(bytes)) {
+            output.writeObject(converter);
+        }
     }
 
     @Test
