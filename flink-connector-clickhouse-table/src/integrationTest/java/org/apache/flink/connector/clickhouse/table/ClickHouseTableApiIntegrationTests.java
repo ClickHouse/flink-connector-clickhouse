@@ -1508,8 +1508,6 @@ public class ClickHouseTableApiIntegrationTests {
         String[][] pairs = {
             // ClickHouse type | Flink type of column 'c' | a valid value | options | expected message fragments
             // --- ClickHouse targets the sink has no write path for
-            {"Enum8('a' = 1, 'b' = 2)", "STRING NOT NULL", "'a'", "",
-             "is not yet supported by the sink~issue #43"},
             {"Array(SimpleAggregateFunction(sum, Int64))", "ARRAY<BIGINT NOT NULL> NOT NULL",
              "ARRAY[CAST(1 AS BIGINT)]", "", "SimpleAggregateFunction is only supported as a top-level column"},
             // --- Decimal: the four ways a Decimal source can fail to fit

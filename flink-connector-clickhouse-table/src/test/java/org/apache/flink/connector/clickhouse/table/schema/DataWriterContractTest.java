@@ -39,6 +39,8 @@ class DataWriterContractTest {
         m.put(ClickHouseDataType.Bool, "Bool");
         m.put(ClickHouseDataType.Int8, "Int8");
         m.put(ClickHouseDataType.Int16, "Int16");
+        m.put(ClickHouseDataType.Enum8, "Enum8('a' = 1)");
+        m.put(ClickHouseDataType.Enum16, "Enum16('a' = 1)");
         m.put(ClickHouseDataType.Int32, "Int32");
         m.put(ClickHouseDataType.Int64, "Int64");
         m.put(ClickHouseDataType.Int128, "Int128");
@@ -81,10 +83,27 @@ class DataWriterContractTest {
         }
     }
 
+    @Test
+    void enumValuesUseTheirClickHouseWireWidth() throws IOException {
+        assertArrayEquals(
+                new byte[] {(byte) -128},
+                serialize(-128, column("Enum8('min' = -128, 'max' = 127)")));
+        assertArrayEquals(
+                new byte[] {(byte) 127},
+                serialize(127, column("Enum8('min' = -128, 'max' = 127)")));
+
+        assertArrayEquals(
+                new byte[] {0, (byte) 0x80},
+                serialize(-32768, column("Enum16('min' = -32768, 'max' = 32767)")));
+        assertArrayEquals(
+                new byte[] {(byte) 0xFF, 0x7F},
+                serialize(32767, column("Enum16('min' = -32768, 'max' = 32767)")));
+    }
+
     /** Whitelist drift, direction two: fails when DataWriter learns a type unsupportedTargetReason still cites. */
     @Test
     void knownUnwritableTargetsStayUndispatched() {
-        for (String expression : List.of("Enum8('a' = 1)", "Enum16('a' = 1)", "Variant(String, Int32)", "Time", "Time64(3)")) {
+        for (String expression : List.of("Variant(String, Int32)", "Time", "Time64(3)")) {
             assertFalse(dispatches(expression),
                     expression + " became writable — update WRITABLE_TARGETS and unsupportedTargetReason");
         }

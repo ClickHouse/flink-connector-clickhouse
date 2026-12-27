@@ -256,6 +256,8 @@ public class DataWriter {
         switch (type) {
             case Int8:    writeInt8   ((Byte)       value, nullable, type, name); break;
             case Int16:   writeInt16  ((Short)      value, nullable, type, name); break;
+            case Enum8:   writeInt8   (value == null ? null : ((Number) value).byteValue(), nullable, type, name); break;
+            case Enum16:  writeInt16  (value == null ? null : ((Number) value).shortValue(), nullable, type, name); break;
             case Int32:   writeInt32  ((Integer)    value, nullable, type, name); break;
             case Int64:   writeInt64  ((Long)       value, nullable, type, name); break;
             case Int128:  writeInt128 ((BigInteger) value, nullable, type, name); break;

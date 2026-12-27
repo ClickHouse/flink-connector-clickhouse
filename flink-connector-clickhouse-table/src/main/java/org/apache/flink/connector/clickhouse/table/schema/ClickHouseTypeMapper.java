@@ -79,6 +79,7 @@ public final class ClickHouseTypeMapper {
             ClickHouseDataType.Decimal, ClickHouseDataType.Decimal32, ClickHouseDataType.Decimal64,
             ClickHouseDataType.Decimal128, ClickHouseDataType.Decimal256,
             ClickHouseDataType.String, ClickHouseDataType.FixedString,
+            ClickHouseDataType.Enum8, ClickHouseDataType.Enum16,
             ClickHouseDataType.UUID, ClickHouseDataType.JSON,
             ClickHouseDataType.Date, ClickHouseDataType.Date32,
             ClickHouseDataType.DateTime, ClickHouseDataType.DateTime64,
@@ -173,9 +174,6 @@ public final class ClickHouseTypeMapper {
 
     private static String unsupportedTargetReason(ClickHouseDataType type) {
         switch (type) {
-            case Enum8:
-            case Enum16:
-                return "see issue #43";
             case Variant:
                 return "see issue #60";
             case Time:
@@ -504,8 +502,11 @@ public final class ClickHouseTypeMapper {
                 return buildFixedStringConverter(target.getPrecision(), columnPathText);
             case UUID:
                 return buildUuidConverter(columnPathText);
+            case Enum8:
+            case Enum16:
+                return buildEnumConverter(target, columnPathText);
             default:
-                throw noConversion(flinkType, "String, FixedString(n), UUID, JSON");
+                throw noConversion(flinkType, "String, FixedString(n), Enum8, Enum16, UUID, JSON");
         }
     }
 
@@ -531,6 +532,21 @@ public final class ClickHouseTypeMapper {
             }
         }
         return text.length();
+    }
+
+    private static ValueConverter buildEnumConverter(
+            ClickHouseColumn target, String columnPathText) {
+        return value -> {
+            String label = value.toString();
+            try {
+                return target.getEnumConstants().value(label);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(
+                        "Column '" + columnPathText + "': unknown "
+                                + target.getDataType() + " label: " + label,
+                        e);
+            }
+        };
     }
 
     private static ValueConverter buildUuidConverter(String columnPathText) {
