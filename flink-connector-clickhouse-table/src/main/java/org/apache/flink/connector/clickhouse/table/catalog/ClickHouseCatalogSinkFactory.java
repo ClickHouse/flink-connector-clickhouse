@@ -58,14 +58,24 @@ final class ClickHouseCatalogSinkFactory implements DynamicTableSinkFactory {
         } catch (ValidationException e) {
             throw isStrictRejection(e, context.getCatalogTable().getOptions()) ? withCatalogRemedy(e) : e;
         }
-        checkNoDecimalIsRounded(context.getCatalogTable());
+        checkNoDecimalIsRounded(context);
         return sink;
     }
 
     /** Checked here, as the sink cannot tell a derived scale from one the user chose. */
-    private void checkNoDecimalIsRounded(ResolvedCatalogTable table) {
-        if (!isStrict(table.getOptions()) || !(table.getOrigin() instanceof ClickHouseCatalogTable)) {
+    private void checkNoDecimalIsRounded(Context context) {
+        ResolvedCatalogTable table = context.getCatalogTable();
+        if (!isStrict(table.getOptions())) {
             return;
+        }
+        // Refused rather than skipped: only the catalog's own table knows its rounded Decimals.
+        if (!(table.getOrigin() instanceof ClickHouseCatalogTable)) {
+            throw new ValidationException(String.format(
+                    "ClickHouse catalog table %s did not reach the sink as the catalog returned it (as %s), so "
+                    + "whether Flink rounds its DECIMAL columns is unknown and '%s' cannot be honoured. To "
+                    + "insert without it, %s.",
+                    context.getObjectIdentifier().asSummaryString(), table.getOrigin().getClass().getName(),
+                    SINK_STRICT_NUMERIC_MAPPING.key(), turnStrictMappingOff()));
         }
         List<String> rounded = ((ClickHouseCatalogTable) table.getOrigin()).roundedDecimalColumns();
         if (!rounded.isEmpty()) {
