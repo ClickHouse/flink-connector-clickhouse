@@ -2,13 +2,17 @@ package org.apache.flink.connector.clickhouse.table.schema;
 
 import com.clickhouse.client.api.metadata.TableSchema;
 import com.clickhouse.data.ClickHouseColumn;
+import com.clickhouse.data.ClickHouseDataType;
 
 import org.apache.flink.connector.clickhouse.data.ClickHousePayload;
 import org.apache.flink.table.api.ValidationException;
 import org.apache.flink.table.catalog.Column;
 import org.apache.flink.table.catalog.ResolvedSchema;
+import org.apache.flink.table.types.logical.DecimalType;
 import org.apache.flink.table.types.logical.LogicalType;
 import org.apache.flink.table.types.utils.TypeConversions;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -25,19 +29,30 @@ import static com.clickhouse.utils.writer.DataWriter.unwrapSimpleAggregateFuncti
  */
 public final class SchemaDeriver {
 
+    private static final Logger LOG = LoggerFactory.getLogger(SchemaDeriver.class);
+
     private SchemaDeriver() {}
 
-    public static ResolvedSchema derive(TableSchema clickHouseSchema, String qualifiedTable) {
+    public static DerivedSchema derive(TableSchema clickHouseSchema, String qualifiedTable) {
         List<Column> columns = new ArrayList<>();
+        List<String> roundedDecimalColumns = new ArrayList<>();
         for (ClickHouseColumn column : clickHouseSchema.getColumns()) {
             if (!ServerComputedColumns.isInsertTarget(column)) {
                 continue;
             }
             checkNotReservedName(column, qualifiedTable);
-            columns.add(Column.physical(column.getColumnName(),
-                    TypeConversions.fromLogicalToDataType(flinkType(column, qualifiedTable))));
+            LogicalType type = flinkType(column, qualifiedTable);
+            columns.add(Column.physical(column.getColumnName(), TypeConversions.fromLogicalToDataType(type)));
+            if (reducesDecimalScale(column)) {
+                String rounded = "'" + column.getColumnName() + " " + column.getOriginalTypeName() + "'";
+                LOG.warn("ClickHouse column {} of {} is derived as {}, which keeps fewer fractional digits "
+                        + "than the column — Flink rounds inserted values to that scale. Declare the table with "
+                        + "CREATE TEMPORARY TABLE to choose another scale.",
+                        rounded, qualifiedTable, type.asSummaryString());
+                roundedDecimalColumns.add(rounded);
+            }
         }
-        return ResolvedSchema.of(columns);
+        return new DerivedSchema(ResolvedSchema.of(columns), roundedDecimalColumns);
     }
 
     /** {@link SchemaResolver} refuses the name as a sink column, so no derived schema may carry it. */
@@ -54,6 +69,7 @@ public final class SchemaDeriver {
     private static LogicalType flinkType(ClickHouseColumn column, String qualifiedTable) {
         LogicalType type;
         try {
+            checkNotNullableTuple(column);
             type = ClickHouseTypeMapper.toFlinkType(column);
         } catch (TypeMappingException e) {
             throw new ValidationException(String.format(
@@ -66,5 +82,23 @@ public final class SchemaDeriver {
         boolean nullUnwritable = SchemaResolver.NULL_HANDLING_BROKEN_TARGETS.contains(
                 unwrapSimpleAggregateFunction(column).getDataType());
         return nullUnwritable ? type.copy(false) : type;
+    }
+
+    /** DataWriter writes no null marker for a top-level Tuple, which would corrupt the row. */
+    private static void checkNotNullableTuple(ClickHouseColumn column) {
+        ClickHouseColumn target = unwrapSimpleAggregateFunction(column);
+        if (target.getDataType() == ClickHouseDataType.Tuple && target.isNullable()) {
+            throw TypeMappingException.targetUnsupported("a top-level Nullable(Tuple(...)) has no write path");
+        }
+    }
+
+    /** True iff a Decimal at any nesting level is derived with a smaller scale than it has. */
+    static boolean reducesDecimalScale(ClickHouseColumn column) {
+        ClickHouseColumn target = unwrapSimpleAggregateFunction(column);
+        if (target.hasNestedColumn()) {
+            return target.getNestedColumns().stream().anyMatch(SchemaDeriver::reducesDecimalScale);
+        }
+        LogicalType type = ClickHouseTypeMapper.toFlinkType(target);
+        return type instanceof DecimalType && ((DecimalType) type).getScale() < target.getScale();
     }
 }

@@ -5,7 +5,6 @@ import com.clickhouse.client.api.metadata.TableSchema;
 
 import org.apache.flink.connector.clickhouse.table.schema.SchemaDeriver;
 import org.apache.flink.connector.clickhouse.table.schema.SchemaResolverOptions;
-import org.apache.flink.table.api.Schema;
 import org.apache.flink.table.api.ValidationException;
 import org.apache.flink.table.catalog.AbstractCatalog;
 import org.apache.flink.table.catalog.CatalogBaseTable;
@@ -163,10 +162,7 @@ public class ClickHouseCatalog extends AbstractCatalog {
             }
             throw e;
         }
-        Schema schema = Schema.newBuilder()
-                .fromResolvedSchema(SchemaDeriver.derive(clickHouseSchema, tablePath.getFullName()))
-                .build();
-        return new ClickHouseCatalogTable(schema, options);
+        return new ClickHouseCatalogTable(SchemaDeriver.derive(clickHouseSchema, tablePath.getFullName()), options);
     }
 
     /** A name needing quotes would be spliced into the DESCRIBE unquoted and could read another table. */

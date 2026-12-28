@@ -56,7 +56,7 @@ class ClickHouseCatalogTest {
     private static final ObjectPath EVENTS = new ObjectPath("analytics", "events");
 
     private static final DynamicTableSinkFactory NO_SINK =
-            new FailingSinkFactory(new ValidationException("no sink is created in this test"));
+            new StubSinkFactory(new ValidationException("no sink is created in this test"));
 
     /** What the sink's schema resolution says of a SMALLINT derived for a UInt8 column under strict mapping. */
     private static final String STRICT_REJECTION =
@@ -271,6 +271,30 @@ class ClickHouseCatalogTest {
         assertSame(rejection, e.getCause());
     }
 
+    /** Flink rounds before the sink sees the value, so only the catalog can refuse it. */
+    @Test
+    void strictMappingRefusesADecimalDerivedWithASmallerScale() throws Exception {
+        FakeClickHouse clickHouse = clickHouse();
+        clickHouse.table("analytics", "events", "id Int64, amount Decimal(76, 18), fits Decimal(38, 18)");
+        Map<String, String> lenient = Map.of("sink.strict-numeric-mapping", "false");
+
+        ValidationException byCatalog = assertThrows(ValidationException.class,
+                () -> createSink(clickHouse, STRICT, Map.of(), null));
+        assertTrue(byCatalog.getMessage().contains("'amount Decimal(76, 18)'"), byCatalog.getMessage());
+        assertFalse(byCatalog.getMessage().contains("'fits"), byCatalog.getMessage());
+        assertTrue(byCatalog.getMessage().contains("CREATE TEMPORARY TABLE"), byCatalog.getMessage());
+        assertTrue(byCatalog.getMessage().contains("remove 'sink.strict-numeric-mapping' from the catalog"),
+                byCatalog.getMessage());
+
+        ValidationException byHint = assertThrows(ValidationException.class,
+                () -> createSink(clickHouse, Map.of(), STRICT, null));
+        assertTrue(byHint.getMessage().contains("from the statement's OPTIONS hint"), byHint.getMessage());
+
+        createSink(clickHouse, STRICT, lenient, null);
+        createSink(clickHouse, Map.of(), Map.of(), null);
+        createSink(clickHouse(), STRICT, Map.of(), null);
+    }
+
     @Test
     void anyOtherSinkFailureIsPassedOn() {
         ValidationException failure = new ValidationException("Could not read the schema of ClickHouse table");
@@ -296,10 +320,15 @@ class ClickHouseCatalogTest {
     /** The planner hands the factory the catalog's table with the statement's OPTIONS hint merged in. */
     private static void createSink(Map<String, String> catalogOptions, Map<String, String> hint,
                                    ValidationException sinkFailure) throws Exception {
+        createSink(clickHouse(), catalogOptions, hint, sinkFailure);
+    }
+
+    private static void createSink(FakeClickHouse clickHouse, Map<String, String> catalogOptions,
+                                   Map<String, String> hint, ValidationException sinkFailure) throws Exception {
         Map<String, String> tableOptions = new HashMap<>(TABLE_OPTIONS);
         tableOptions.putAll(catalogOptions);
         ClickHouseCatalog catalog =
-                new ClickHouseCatalog("ch", "default", tableOptions, clickHouse(), new FailingSinkFactory(sinkFailure));
+                new ClickHouseCatalog("ch", "default", tableOptions, clickHouse, new StubSinkFactory(sinkFailure));
         CatalogTable table = (CatalogTable) catalog.getTable(EVENTS);
         Map<String, String> hinted = new HashMap<>(table.getOptions());
         hinted.putAll(hint);
@@ -377,12 +406,12 @@ class ClickHouseCatalogTest {
                         new ServerException(serverCode, serverMessage, 404, "")));
     }
 
-    /** Stands in for the connector's sink factory, which lives in the version modules. */
-    private static final class FailingSinkFactory implements DynamicTableSinkFactory {
+    /** Stands in for the connector's sink factory, which lives in the version modules; without a failure it accepts. */
+    private static final class StubSinkFactory implements DynamicTableSinkFactory {
 
         private final ValidationException failure;
 
-        private FailingSinkFactory(ValidationException failure) {
+        private StubSinkFactory(ValidationException failure) {
             this.failure = failure;
         }
 
@@ -403,7 +432,10 @@ class ClickHouseCatalogTest {
 
         @Override
         public DynamicTableSink createDynamicTableSink(Context context) {
-            throw failure;
+            if (failure != null) {
+                throw failure;
+            }
+            return null;
         }
     }
 

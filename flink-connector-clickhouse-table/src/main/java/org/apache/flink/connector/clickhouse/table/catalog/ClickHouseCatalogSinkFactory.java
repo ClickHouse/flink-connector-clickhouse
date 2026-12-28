@@ -2,9 +2,11 @@ package org.apache.flink.connector.clickhouse.table.catalog;
 
 import org.apache.flink.configuration.ConfigOption;
 import org.apache.flink.table.api.ValidationException;
+import org.apache.flink.table.catalog.ResolvedCatalogTable;
 import org.apache.flink.table.connector.sink.DynamicTableSink;
 import org.apache.flink.table.factories.DynamicTableSinkFactory;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -49,9 +51,26 @@ final class ClickHouseCatalogSinkFactory implements DynamicTableSinkFactory {
     @Override
     public DynamicTableSink createDynamicTableSink(Context context) {
         try {
-            return sinkFactory.createDynamicTableSink(context);
+            DynamicTableSink sink = sinkFactory.createDynamicTableSink(context);
+            checkNoDecimalIsRounded(context.getCatalogTable());
+            return sink;
         } catch (ValidationException e) {
             throw withCatalogRemedy(e, context.getCatalogTable().getOptions());
+        }
+    }
+
+    /** Checked here, as the sink cannot tell a derived scale from one the user chose. */
+    private static void checkNoDecimalIsRounded(ResolvedCatalogTable table) {
+        if (!isStrict(table.getOptions()) || !(table.getOrigin() instanceof ClickHouseCatalogTable)) {
+            return;
+        }
+        List<String> rounded = ((ClickHouseCatalogTable) table.getOrigin()).roundedDecimalColumns();
+        if (!rounded.isEmpty()) {
+            throw new ValidationException(String.format(
+                    "ClickHouse column(s) %s have more fractional digits than the DECIMAL derived for them, so "
+                    + "Flink rounds inserted values, which '%s' forbids. To keep more digits, declare the table "
+                    + "with CREATE TEMPORARY TABLE and the scale you need.",
+                    String.join(", ", rounded), SINK_STRICT_NUMERIC_MAPPING.key()));
         }
     }
 

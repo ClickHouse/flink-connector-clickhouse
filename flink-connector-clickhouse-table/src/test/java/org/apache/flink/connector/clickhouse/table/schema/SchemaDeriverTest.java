@@ -13,6 +13,7 @@ import org.apache.flink.table.types.logical.utils.LogicalTypeParser;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.time.ZoneOffset;
@@ -41,7 +42,7 @@ class SchemaDeriverTest {
     }
 
     private static LogicalType derived(String clickHouseType) {
-        return SchemaDeriver.derive(clickHouseSchema(clickHouseType), TABLE)
+        return SchemaDeriver.derive(clickHouseSchema(clickHouseType), TABLE).flinkSchema
                 .getColumnDataTypes().get(0).getLogicalType();
     }
 
@@ -101,15 +102,18 @@ class SchemaDeriverTest {
             {"Nullable(UInt32)",                                  "BIGINT NOT NULL"},
             {"Nullable(UInt64)",                                  "DECIMAL(20, 0) NOT NULL"},
             {"Nullable(UInt128)",                                 "DECIMAL(38, 0)"},
-            // composites: only an Array element can be Nullable, and a MAP key stays nullable as in Flink DDL
+            // composites: nullable where the nested column is, except a MAP key, which stays nullable as in Flink DDL
             {"Array(String)",                                     "ARRAY<STRING NOT NULL> NOT NULL"},
             {"Array(Nullable(UInt8))",                            "ARRAY<SMALLINT> NOT NULL"},
             {"Array(Array(Int64))",                               "ARRAY<ARRAY<BIGINT NOT NULL> NOT NULL> NOT NULL"},
             {"Map(String, Int64)",                                "MAP<STRING, BIGINT NOT NULL> NOT NULL"},
+            {"Map(String, Nullable(String))",                     "MAP<STRING, STRING> NOT NULL"},
             {"Map(Int32, Array(String))",                         "MAP<INT, ARRAY<STRING NOT NULL> NOT NULL> NOT NULL"},
             {"Map(LowCardinality(String), UInt64)",               "MAP<STRING, DECIMAL(20, 0) NOT NULL> NOT NULL"},
             {"Tuple(Int32, String)",                              "ROW<f0 INT NOT NULL, f1 STRING NOT NULL> NOT NULL"},
             {"Tuple(a Int32, b String)",                          "ROW<a INT NOT NULL, b STRING NOT NULL> NOT NULL"},
+            {"Tuple(a Int32, b Nullable(String))",                "ROW<a INT NOT NULL, b STRING> NOT NULL"},
+            {"Array(Nullable(Tuple(a Int32)))",                   "ARRAY<ROW<a INT NOT NULL>> NOT NULL"},
             {"Array(Tuple(id UInt32, at DateTime64(3, 'UTC')))",
                     "ARRAY<ROW<id BIGINT NOT NULL, `at` TIMESTAMP_LTZ(3) NOT NULL> NOT NULL> NOT NULL"},
     };
@@ -148,9 +152,11 @@ class SchemaDeriverTest {
                 "Array(Nullable(" + t + "))",
                 "Array(Array(" + t + "))",
                 "Map(String, " + t + ")",
+                "Map(String, Nullable(" + t + "))",
                 "Map(String, Array(Nullable(" + t + ")))",
                 "Tuple(" + t + ", " + t + ")",
                 "Tuple(a " + t + ", b Array(" + t + "))",
+                "Tuple(a " + t + ", b Nullable(" + t + "))",
                 "Array(Tuple(a " + t + ", b Map(String, " + t + ")))"));
         Stream<String> lowCardinality = Stream.of("String", "FixedString(8)", "Int32", "Date").flatMap(t -> Stream.of(
                 "LowCardinality(" + t + ")",
@@ -177,7 +183,7 @@ class SchemaDeriverTest {
     @MethodSource("writableColumns")
     void everyDerivedSchemaPassesTheSinksOwnResolution(String clickHouseType) {
         TableSchema clickHouseSchema = clickHouseSchema(clickHouseType);
-        ResolvedSchema flinkSchema = SchemaDeriver.derive(clickHouseSchema, TABLE);
+        ResolvedSchema flinkSchema = SchemaDeriver.derive(clickHouseSchema, TABLE).flinkSchema;
 
         List<ResolvedColumnMapping> mappings = SchemaResolver.resolve(flinkSchema, clickHouseSchema,
                 new SchemaResolverOptions("analytics", "events", ZoneOffset.UTC, false));
@@ -199,9 +205,7 @@ class SchemaDeriverTest {
             {"Array(Enum8('a' = 1))",                     "see issue #43"},
             {"Map(UInt64, String)",                       "Map keys of type UInt64"},
             {"Map(UUID, String)",                         "cannot be restored from a string"},
-            {"Map(String, Nullable(String))",             "clickhouse-java#2886"},
-            {"Tuple(a Int32, b Nullable(String))",        "clickhouse-java#2886"},
-            {"Array(SimpleAggregateFunction(sum, Int64))", "clickhouse-java#2937"},
+            {"Array(SimpleAggregateFunction(sum, Int64))", "only supported as a top-level column"},
     };
 
     private static Stream<Arguments> unwritable() {
@@ -219,6 +223,32 @@ class SchemaDeriverTest {
         assertTrue(e.getMessage().contains("CREATE TEMPORARY TABLE"), e.getMessage());
     }
 
+    /** Apart from {@link #UNWRITABLE}, as client-v2 drops the last parenthesis of this type's name. */
+    @Test
+    void aTopLevelNullableTupleFailsTheTableNamingIt() {
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> SchemaDeriver.derive(clickHouseSchema("Int64", "Nullable(Tuple(a Int32))"), TABLE));
+        assertTrue(e.getMessage().contains("'c1 Nullable(Tuple(a Int32)"), e.getMessage());
+        assertTrue(e.getMessage().contains(TABLE), e.getMessage());
+        assertTrue(e.getMessage().contains("a top-level Nullable(Tuple(...)) has no write path"), e.getMessage());
+    }
+
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', value = {
+            "Decimal(76, 18)                                          | true",
+            "Nullable(Decimal(76, 50))                                | true",
+            "SimpleAggregateFunction(anyLast, Decimal(76, 18))        | true",
+            "Array(Decimal(76, 18))                                   | true",
+            "Map(String, Decimal(76, 18))                             | true",
+            "Tuple(a Int32, b Array(Decimal(76, 18)))                 | true",
+            "Decimal(38, 18)                                          | false",
+            "Decimal(50, 2)                                           | false",
+            "UInt256                                                  | false",
+            "DateTime64(9)                                            | false"})
+    void aDecimalDerivedWithASmallerScaleIsDetected(String clickHouseType, boolean reduced) {
+        assertEquals(reduced, SchemaDeriver.reducesDecimalScale(ClickHouseColumn.of("c", clickHouseType)));
+    }
+
     /** No insert can carry these, so a schema naming them could never be written in full. */
     @Test
     void serverComputedColumnsAreLeftOut() {
@@ -229,7 +259,7 @@ class SchemaDeriverTest {
         setDefault(schema, "alias", ClickHouseColumn.DefaultValue.ALIAS);
         setDefault(schema, "ephemeral", ClickHouseColumn.DefaultValue.EPHEMERAL);
 
-        assertEquals(List.of("id", "with_default"), SchemaDeriver.derive(schema, TABLE).getColumnNames());
+        assertEquals(List.of("id", "with_default"), SchemaDeriver.derive(schema, TABLE).flinkSchema.getColumnNames());
     }
 
     private static void setDefault(TableSchema schema, String column, ClickHouseColumn.DefaultValue kind) {
@@ -243,7 +273,7 @@ class SchemaDeriverTest {
         TableSchema schema = clickHouseSchema("Int64", "Enum8('a' = 1)");
         setDefault(schema, "c1", ClickHouseColumn.DefaultValue.MATERIALIZED);
 
-        assertEquals(List.of("c0"), SchemaDeriver.derive(schema, TABLE).getColumnNames());
+        assertEquals(List.of("c0"), SchemaDeriver.derive(schema, TABLE).flinkSchema.getColumnNames());
     }
 
     /** With the default {@code flatten_nested = 1} a Nested column arrives as dotted Array columns. */
@@ -254,7 +284,7 @@ class SchemaDeriverTest {
                 ClickHouseColumn.of("n.a", "Array(Int32)"),
                 ClickHouseColumn.of("n.b", "Array(String)")));
 
-        ResolvedSchema derived = SchemaDeriver.derive(schema, TABLE);
+        ResolvedSchema derived = SchemaDeriver.derive(schema, TABLE).flinkSchema;
 
         assertEquals(List.of("id", "n.a", "n.b"), derived.getColumnNames());
         assertEquals(flink("ARRAY<INT NOT NULL> NOT NULL"), derived.getColumnDataTypes().get(1).getLogicalType());
