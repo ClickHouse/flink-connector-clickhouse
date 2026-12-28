@@ -52,11 +52,16 @@ final class CatalogTypeDeriver {
     /** True iff a Decimal at any nesting level of a writable {@code column} is derived with a smaller scale than it has. */
     static boolean reducesDecimalScale(ClickHouseColumn column) {
         ClickHouseColumn target = unwrapSimpleAggregateFunction(column);
-        if (target.hasNestedColumn()) {
-            return target.getNestedColumns().stream().anyMatch(CatalogTypeDeriver::reducesDecimalScale);
+        switch (target.getDataType()) {
+            // Only these derive their nested columns; a JSON column's typed paths are nested columns too.
+            case Array:
+            case Map:
+            case Tuple:
+                return target.getNestedColumns().stream().anyMatch(CatalogTypeDeriver::reducesDecimalScale);
+            default:
+                LogicalType type = bareCounterpartOf(target);
+                return type instanceof DecimalType && ((DecimalType) type).getScale() < target.getScale();
         }
-        LogicalType type = bareCounterpartOf(target);
-        return type instanceof DecimalType && ((DecimalType) type).getScale() < target.getScale();
     }
 
     /** Nullable exactly where the column is, at every nesting level. */

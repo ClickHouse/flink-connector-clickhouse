@@ -244,9 +244,28 @@ class CatalogSchemaDeriverTest {
             "Decimal(38, 18)                                          | false",
             "Decimal(50, 2)                                           | false",
             "UInt256                                                  | false",
-            "DateTime64(9)                                            | false"})
+            "DateTime64(9)                                            | false",
+            "JSON(price Decimal(76, 20))                              | false",
+            "Array(JSON(price Decimal(76, 20)))                       | false"})
     void aDecimalDerivedWithASmallerScaleIsDetected(String clickHouseType, boolean reduced) {
         assertEquals(reduced, CatalogTypeDeriver.reducesDecimalScale(ClickHouseColumn.of("c", clickHouseType)));
+    }
+
+    /** A typed path is a nested column to client-v2, yet the JSON column is written as one string. */
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', value = {
+            "JSON(ip IPv4)",
+            "JSON(status Enum8('a' = 1))",
+            "JSON(price Decimal(76, 20))",
+            "Array(JSON(ip IPv4))"})
+    void aJsonColumnDerivesWhateverItsTypedPathsAre(String clickHouseType) {
+        TableSchema clickHouseSchema = clickHouseSchema(clickHouseType);
+        ResolvedSchema flinkSchema = CatalogSchemaDeriver.derive(clickHouseSchema, TABLE);
+
+        List<ResolvedColumnMapping> mappings = SchemaResolver.resolve(flinkSchema, clickHouseSchema,
+                new SchemaResolverOptions("analytics", "events", ZoneOffset.UTC, false));
+
+        assertEquals(List.of("c0"), mappings.stream().map(ResolvedColumnMapping::columnName).collect(Collectors.toList()));
     }
 
     /** No insert can carry these, so a schema naming them could never be written in full. */
