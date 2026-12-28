@@ -1,6 +1,7 @@
 package org.apache.flink.connector.clickhouse.table.catalog;
 
 import org.apache.flink.configuration.ConfigOption;
+import org.apache.flink.configuration.Configuration;
 import org.apache.flink.table.api.ValidationException;
 import org.apache.flink.table.catalog.ResolvedCatalogTable;
 import org.apache.flink.table.connector.sink.DynamicTableSink;
@@ -78,9 +79,10 @@ final class ClickHouseCatalogSinkFactory implements DynamicTableSinkFactory {
 
     /** Told by its wording: Flink's unsupported-option error lists the option's key too. */
     private static boolean isStrictRejection(ValidationException failure, Map<String, String> tableOptions) {
-        return isStrict(tableOptions)
-                && failure.getMessage() != null
-                && failure.getMessage().contains("which '" + SINK_STRICT_NUMERIC_MAPPING.key() + "' forbids");
+        // The wording first: an unparsable value of the option is itself reported as a ValidationException.
+        return failure.getMessage() != null
+                && failure.getMessage().contains("which '" + SINK_STRICT_NUMERIC_MAPPING.key() + "' forbids")
+                && isStrict(tableOptions);
     }
 
     private ValidationException withCatalogRemedy(ValidationException failure) {
@@ -98,6 +100,6 @@ final class ClickHouseCatalogSinkFactory implements DynamicTableSinkFactory {
     }
 
     private static boolean isStrict(Map<String, String> options) {
-        return Boolean.parseBoolean(options.get(SINK_STRICT_NUMERIC_MAPPING.key()));
+        return Configuration.fromMap(options).get(SINK_STRICT_NUMERIC_MAPPING);
     }
 }
