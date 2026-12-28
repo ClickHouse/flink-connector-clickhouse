@@ -50,7 +50,7 @@ Maven
 <dependency>
     <groupId>com.clickhouse.flink</groupId>
     <artifactId>flink-connector-clickhouse-2.0.0</artifactId>
-    <version>0.2.0</version>
+    <version>0.4.0</version>
     <classifier>all</classifier>
 </dependency>
 ```
@@ -63,7 +63,7 @@ Maven
 <dependency>
     <groupId>com.clickhouse.flink</groupId>
     <artifactId>flink-connector-clickhouse-1.17</artifactId>
-    <version>0.2.0</version>
+    <version>0.4.0</version>
     <classifier>all</classifier>
 </dependency>
 ```
@@ -236,18 +236,20 @@ planning naming the column and both types.
 | `CHAR` / `VARCHAR` / `STRING` | `String`, `FixedString(n)`, `UUID`, `JSON` | `FixedString` length checked in UTF-8 bytes per record, whatever the declared Flink length (Flink does not enforce it by default); `UUID` text checked per record |
 | `DATE` | `Date`, `Date32` | range-checked per record: `Date` 1970-01-01..2149-06-06, `Date32` 1900-01-01..2299-12-31 |
 | `TIMESTAMP(p)` / `TIMESTAMP_LTZ(p)` | `DateTime` (`p = 0`), `DateTime64(s >= p)` | range-checked per record: `DateTime` 1970-01-01..2106-02-07, `DateTime64` 1900-01-01..2299-12-31 (2262-04-11 at scale 9). Flink's default `TIMESTAMP` is precision 6 — declare `TIMESTAMP(3)` for `DateTime64(3)`. `TIMESTAMP` is a wall clock in `sink.timezone`; `TIMESTAMP_LTZ` an instant |
-| `ARRAY<t>` | `Array(T)` | only `Array(Nullable(T))` can carry nested NULLs |
-| `MAP<k, v>` | `Map(K, V)` | string/integer/decimal keys except `UInt64`; values not `Nullable` |
-| `MULTISET<t>` | `Map(T, I)` for any integer `I` | counts become the values; the value type must not be `Nullable`. A count is a non-negative `INT`, so `Int32`/`UInt32` and wider always fit; `Int8`, `Int16`, `UInt8`, `UInt16` are range-checked per record and rejected under `sink.strict-numeric-mapping` |
-| `ROW<...>` | `Tuple(...)` | positional — a ROW whose field names are a named Tuple's element names in another order is rejected at planning; fields/elements not nullable |
+| `ARRAY<t>` | `Array(T)` | nullable elements need `Array(Nullable(T))` |
+| `MAP<k, v>` | `Map(K, V)` | string/integer/decimal keys except `UInt64`; nullable values need `Map(K, Nullable(V))` |
+| `MULTISET<t>` | `Map(T, I)` for any integer `I` | counts become the values; `I` may be `Nullable`. A count is a non-negative `INT`, so `Int32`/`UInt32` and wider always fit; `Int8`, `Int16`, `UInt8`, `UInt16` are range-checked per record and rejected under `sink.strict-numeric-mapping` |
+| `ROW<...>` | `Tuple(...)` | positional — a ROW whose field names are a named Tuple's element names in another order is rejected at planning; nullable fields need `Nullable` elements |
 
 Unsupported: `BINARY`/`VARBINARY`, `TIME`, `TIMESTAMP WITH TIME ZONE`, `INTERVAL`; ClickHouse
 `Enum` (#43), `Variant` (#60), `Time` (#91), `IPv4/6`, `Dynamic`, geo — exclude such columns
 and let server defaults fill them.
 
-Everywhere: nullable Flink columns need `Nullable(...)` targets — except `Nullable(UInt8/16/32/64)`,
-blocked until issue #144 — and composites must be `NOT NULL`. `LowCardinality` is transparent;
-`SimpleAggregateFunction(f, T)` matches as `T`, top-level only.
+Everywhere: nullable Flink columns need `Nullable(...)` targets — except top-level
+`Nullable(UInt8/16/32/64)` columns, blocked until issue #144 — and composites must be `NOT NULL`
+(a nested `ROW` may be nullable against ClickHouse's experimental `Nullable(Tuple(...))`).
+`LowCardinality` is transparent; `SimpleAggregateFunction(f, T)` matches as `T`, top-level only (ClickHouse
+does not aggregate it inside a composite).
 
 Notes for SQL users:
 - Operator names are planner-generated (e.g. `Sink: ch_events[3]`), which affects metric
@@ -470,6 +472,85 @@ Our Sink exposes additional metrics on top of Flink's existing metrics:
 | actualRecordsPerBatchHistogram | Histogram of actual batch size distribution | Histogram | ✅ |
 | actualBytesPerBatchHistogram | Histogram of actual bytes per batch distribution | Histogram | ✅ |
 | actualTimeInBufferHistogram | Histogram of actual time in buffer before flush distribution | Histogram | ❌ |
+
+## Delegation tokens (short-lived JWTs for ClickHouse Cloud)
+
+Instead of putting a long-lived password into job code, the sink can authenticate to ClickHouse Cloud with
+short-lived JWTs obtained by [Flink's delegation token framework](https://nightlies.apache.org/flink/flink-docs-master/docs/deployment/security/security-delegation-token/).
+The JobManager holds your identity provider's client id and secret, requests an access token (OAuth2
+client-credentials grant), and Flink distributes and re-obtains it on every TaskManager.
+
+Requirements: ClickHouse Cloud **Enterprise**, service **26.4+**, and an identity provider (Entra ID, Okta,
+Auth0, Keycloak, …) with a machine-to-machine (client-credentials) app.
+
+1. **Identity provider:** create a client-credentials app. Its access token must be a JWT with a `kid` header,
+   RS256 (or ES256/384/512 on 26.8+), and the claims `exp`, `iat`, `iss`, `sub`, `aud` (`aud` a single string),
+   plus the ClickHouse roles in a claim (e.g. Entra app roles in `roles`).
+2. **Cloud console** (*Settings → Security → JWT authentication*, see
+   [JWT authentication setup](https://clickhouse.com/docs/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup)):
+
+   | Field | Value |
+   |---|---|
+   | Issuer | the token's `iss` (Entra v2: `https://login.microsoftonline.com/<tenant>/v2.0`) |
+   | Audience | the token's `aud` |
+   | JWKS URL | your identity provider's keys URL (e.g. `…/discovery/v2.0/keys`, `…/.well-known/jwks.json`) |
+   | Roles claim | the claim holding roles (e.g. `roles`) |
+
+   The roles must exist on the service. Rights are `permission limit (the default user) ∩ roles/grants`;
+   anything beyond the `default` user's rights is silently dropped.
+3. **Flink:** copy `flink-connector-clickhouse-token-<version>.jar` into `lib/` on **every** JobManager and
+   TaskManager (same version everywhere), and configure:
+
+   ```yaml
+   security.delegation.token.provider.clickhouse.oauth.token-endpoint: https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token
+   security.delegation.token.provider.clickhouse.oauth.client-id: <client-id>
+   security.delegation.token.provider.clickhouse.oauth.client-secret: <secret>
+   security.delegation.token.provider.clickhouse.oauth.scope: api://<client-id>/.default   # optional
+   security.delegation.token.provider.clickhouse.oauth.audience: <api identifier>          # optional (Auth0-style)
+   # security.delegation.token.provider.clickhouse.oauth.client-auth-method: client_secret_basic  # optional, see notes
+   # security.delegation.token.provider.clickhouse.oauth.allow-insecure-http: true         # optional, see notes
+   # security.delegation.token.provider.clickhouse.oauth.connect-timeout: 10s              # optional, default 10s
+   # security.delegation.token.provider.clickhouse.oauth.request-timeout: 30s              # optional, default 30s
+   # security.delegation.token.provider.clickhouse.oauth.retry-interval: 60s               # optional, default 60s
+   ```
+4. **Job code:** `ClickHouseClientConfig.forDelegationToken("https://<service>:8443/", database, table)`.
+   No username or password. Plain `http://` is rejected.
+
+Notes:
+- Only the JobManager needs the client secret, and only the JobManager talks to the identity provider. TaskManagers
+  only receive short-lived JWTs.
+- Flink sends the JWTs from the JobManager to the TaskManagers over its internal RPC. To keep them off a plaintext
+  network, enable [internal SSL](https://nightlies.apache.org/flink/flink-docs-master/docs/deployment/security/security-ssl/)
+  (`security.ssl.internal.enabled: true`). It needs `security.ssl.internal.keystore` and
+  `security.ssl.internal.truststore` with their passwords, or Flink fails to start.
+- `oauth.client-auth-method` sets how the client id and secret reach the token endpoint: `client_secret_post`
+  (default, in the form body; Entra ID, Auth0) or `client_secret_basic` (HTTP Basic). Okta machine-to-machine apps
+  default to `client_secret_basic` and answer `invalid_client` to the other method.
+- The JobManager log warns if the identity provider's token is missing something ClickHouse Cloud requires.
+- The token endpoint must be `https://` because the client secret is sent to it. Plain `http://` is accepted for
+  `localhost`/`127.0.0.1`/`[::1]`, or for any host when `oauth.allow-insecure-http: true` is set (for example a
+  sidecar that terminates TLS). With that flag set, the JobManager logs a warning at every startup.
+  Don't put credentials or a `#fragment` in the endpoint URL.
+- `oauth.connect-timeout` bounds the TCP/TLS connect to the identity provider. `oauth.request-timeout` bounds the
+  whole token request, including reading the response body.
+- If the identity provider has a problem, the JobManager retries the request up to 4 times (1s/2s/4s apart) for
+  network errors, timeouts, HTTP 5xx and 429. It doesn't retry other 4xx errors such as `invalid_client`.
+  If it still fails, TaskManagers keep the last JWT, and the JobManager tries again every `oauth.retry-interval`
+  until the identity provider recovers. No `security.delegation.tokens.renewal.retry.backoff` tuning is needed
+  for the ClickHouse provider. During such an outage Flink also renews other providers' tokens (HDFS, S3) on
+  that interval.
+- If the outage outlasts the last JWT, the sink stops sending it: each writer waits up to the delegation token
+  wait timeout (`ClickHouseClientConfig.setDelegationTokenWaitTimeout`, default 60s) for a renewed one, then fails
+  the job with an expiry error and relies on Flink's restart strategy.
+- Tokens apply to the whole Flink cluster: on a session cluster every job shares the same ClickHouse identity.
+- It needs access to the Flink cluster configuration and `lib/`, so managed Flink services that don't expose them
+  (for example Amazon Managed Service for Apache Flink) can't use it.
+- Don't put credentials (`user`, `password`, `access_token`, `bearer_token`, an `Authorization` header) in the
+  client options: in delegation-token mode they are rejected.
+- Keep `org.apache.flink.` in `classloader.parent-first-patterns.default` (Flink's default).
+- Self-managed / OSS ClickHouse doesn't support JWT; keep using username/password there.
+- Delegation tokens are supported by the DataStream sink (`ClickHouseClientConfig.forDelegationToken`).
+  Table API / SQL sinks use username/password.
 
 ## Limitations
 
