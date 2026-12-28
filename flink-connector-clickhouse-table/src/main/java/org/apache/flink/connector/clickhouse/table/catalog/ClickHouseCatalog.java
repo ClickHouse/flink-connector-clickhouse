@@ -121,16 +121,15 @@ public class ClickHouseCatalog extends AbstractCatalog {
     @Override
     public CatalogBaseTable getTable(ObjectPath tablePath) throws TableNotExistException, CatalogException {
         checkAddressable(tablePath);
-        Map<String, String> options = new HashMap<>(tableOptions);
-        options.put(DATABASE.key(), tablePath.getDatabaseName());
-        options.put(TABLE.key(), tablePath.getObjectName());
-
         TableSchema clickHouseSchema;
         try {
-            clickHouseSchema = metadata.describe(tablePath, options);
+            clickHouseSchema = metadata.describe(tablePath);
         } catch (CatalogMetadataReader.TableAbsentException e) {
             throw new TableNotExistException(getName(), tablePath, e.getCause());
         }
+        Map<String, String> options = new HashMap<>(tableOptions);
+        options.put(DATABASE.key(), tablePath.getDatabaseName());
+        options.put(TABLE.key(), tablePath.getObjectName());
         return new ClickHouseCatalogTable(CatalogSchemaDeriver.derive(clickHouseSchema, tablePath.getFullName()), options);
     }
 

@@ -63,10 +63,10 @@ final class CatalogMetadataReader {
         return !client.queryColumn(FIND_TABLE, parameters).isEmpty();
     }
 
-    /** {@code tableOptions} address {@code table}; any failure but its absence is passed on as is. */
-    TableSchema describe(ObjectPath table, Map<String, String> tableOptions) throws TableAbsentException {
+    /** Any failure but the table's absence is passed on as is. */
+    TableSchema describe(ObjectPath table) throws TableAbsentException {
         try {
-            return client.describe(tableOptions);
+            return client.describe(table.getDatabaseName(), table.getObjectName());
         } catch (RuntimeException e) {
             if (isAbsent(table, e)) {
                 throw new TableAbsentException(e);

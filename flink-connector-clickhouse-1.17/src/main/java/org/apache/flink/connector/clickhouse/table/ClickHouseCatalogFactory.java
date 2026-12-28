@@ -58,8 +58,7 @@ public class ClickHouseCatalogFactory implements CatalogFactory {
         helper.validateExcept(CLIENT_OPTIONS_PREFIX, SERVER_SETTINGS_PREFIX);
 
         Map<String, String> tableOptions = tableOptions(context.getOptions());
-        Map<String, String> metadataOptions = new HashMap<>(tableOptions);
-        metadataOptions.put(DATABASE.key(), METADATA_DATABASE);
+        Map<String, String> metadataOptions = metadataOptions(tableOptions);
         validateAsTableOptions(metadataOptions);
 
         return new ClickHouseCatalog(context.getName(), helper.getOptions().get(DEFAULT_DATABASE),
@@ -72,6 +71,13 @@ public class ClickHouseCatalogFactory implements CatalogFactory {
         tableOptions.remove(DEFAULT_DATABASE.key());
         tableOptions.put(FactoryUtil.CONNECTOR.key(), ClickHouseDynamicTableSinkFactory.IDENTIFIER);
         return tableOptions;
+    }
+
+    /** The table options as the catalog's own queries use them. */
+    static Map<String, String> metadataOptions(Map<String, String> tableOptions) {
+        Map<String, String> metadataOptions = new HashMap<>(tableOptions);
+        metadataOptions.put(DATABASE.key(), METADATA_DATABASE);
+        return metadataOptions;
     }
 
     /** The sink factory's own checks, so a bad option fails at CREATE CATALOG, not at the first INSERT. */

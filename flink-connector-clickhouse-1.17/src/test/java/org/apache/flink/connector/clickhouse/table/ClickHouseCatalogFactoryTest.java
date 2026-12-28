@@ -63,6 +63,20 @@ class ClickHouseCatalogFactoryTest {
         assertEquals("analytics", create(options("default-database", "analytics")).getDefaultDatabase());
     }
 
+    /** The catalog's DESCRIBE reads a table through the very options the planner will hand the sink factory. */
+    @Test void aTableIsDescribedThroughTheOptionsItIsReturnedWith() {
+        Map<String, String> tableOptions = ClickHouseCatalogFactory.tableOptions(
+                Map.of("url", "http://localhost:1", "username", "default", "default-database", "analytics"));
+        Map<String, String> returnedWith = new HashMap<>(tableOptions);
+        returnedWith.put("database", "analytics");
+        returnedWith.put("table", "events");
+
+        CatalogPlanningMetadataClient client =
+                new CatalogPlanningMetadataClient(ClickHouseCatalogFactory.metadataOptions(tableOptions));
+
+        assertEquals(returnedWith, client.tableOptions("analytics", "events"));
+    }
+
     @Test void urlAndUsernameAreRequired() {
         for (String required : List.of("url", "username")) {
             Map<String, String> options = options();

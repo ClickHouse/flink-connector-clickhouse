@@ -149,14 +149,13 @@ class ClickHouseCatalogTest {
         assertEquals(expected, table.getOptions());
     }
 
-    /** The describe is asked for the table through the very options the planner will hand the sink factory. */
     @Test
-    void theTableIsDescribedThroughTheOptionsItIsReturnedWith() throws Exception {
+    void theTableIsDescribedByItsDatabaseAndName() throws Exception {
         FakeClickHouse clickHouse = clickHouse();
 
-        CatalogBaseTable table = catalog(clickHouse).getTable(EVENTS);
+        catalog(clickHouse).getTable(EVENTS);
 
-        assertEquals(List.of(table.getOptions()), clickHouse.described);
+        assertEquals(List.of(EVENTS), clickHouse.described);
     }
 
     /** Nothing is cached, so an ALTER in ClickHouse shows on the next call. */
@@ -446,7 +445,7 @@ class ClickHouseCatalogTest {
 
         private final Map<String, String> databaseComments = new LinkedHashMap<>();
         private final Map<String, Map<String, String>> tables = new LinkedHashMap<>();
-        private final List<Map<String, String>> described = new ArrayList<>();
+        private final List<ObjectPath> described = new ArrayList<>();
         private ValidationException describeFailure;
         private int queries;
 
@@ -478,13 +477,11 @@ class ClickHouseCatalogTest {
         }
 
         @Override
-        public TableSchema describe(Map<String, String> tableOptions) {
-            described.add(tableOptions);
+        public TableSchema describe(String database, String table) {
+            described.add(new ObjectPath(database, table));
             if (describeFailure != null) {
                 throw describeFailure;
             }
-            String database = tableOptions.get("database");
-            String table = tableOptions.get("table");
             if (!tables.containsKey(database)) {
                 throw describeFailure(81, "Database " + database + " does not exist");
             }

@@ -10,11 +10,14 @@ import org.apache.flink.connector.clickhouse.table.catalog.CatalogMetadataClient
 import org.apache.flink.table.api.ValidationException;
 import org.apache.flink.table.catalog.exceptions.CatalogException;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
 import static org.apache.flink.connector.clickhouse.table.ClickHouseConnectorOptions.CLIENT_OPTIONS_PREFIX;
+import static org.apache.flink.connector.clickhouse.table.ClickHouseConnectorOptions.DATABASE;
+import static org.apache.flink.connector.clickhouse.table.ClickHouseConnectorOptions.TABLE;
 import static org.apache.flink.connector.clickhouse.table.ClickHouseConnectorOptions.URL;
 
 /** The catalog's reads, made through the sink factory's planning client and introspection. */
@@ -58,9 +61,18 @@ final class CatalogPlanningMetadataClient implements CatalogMetadataClient {
     }
 
     @Override
-    public TableSchema describe(Map<String, String> tableOptions) {
+    public TableSchema describe(String database, String table) {
+        Map<String, String> tableOptions = tableOptions(database, table);
         Configuration options = Configuration.fromMap(tableOptions);
         return ClickHouseDynamicTableSinkFactory.introspect(
                 options, ClickHouseDynamicTableSinkFactory.buildClientConfig(tableOptions, options));
+    }
+
+    /** The options the catalog returns the table with, so the sink's own DESCRIBE reads it identically. */
+    Map<String, String> tableOptions(String database, String table) {
+        Map<String, String> tableOptions = new HashMap<>(metadataOptions);
+        tableOptions.put(DATABASE.key(), database);
+        tableOptions.put(TABLE.key(), table);
+        return tableOptions;
     }
 }
