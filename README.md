@@ -316,8 +316,10 @@ The derived schema is the one you would declare by hand:
 | `Map(K, V)` | `MAP<k, v>` |
 | `Tuple(...)` | `ROW<...>`, its fields named after the Tuple's elements, or `f0`, `f1`, … for an unnamed Tuple |
 
-A column is `NOT NULL` unless it is `Nullable(...)`; `Nullable(UInt8/16/32/64)` stays `NOT NULL`
-until issue #144. `LowCardinality` and a top-level `SimpleAggregateFunction` are transparent.
+A column is `NOT NULL` unless it is `Nullable(...)`. `Nullable(UInt8/16/32/64)` is derived
+`NOT NULL` for now, as the sink cannot write a null to it yet (issue #144); the release that fixes
+that derives it nullable, which changes the schema `DESCRIBE` shows for such a table.
+`LowCardinality` and a top-level `SimpleAggregateFunction` are transparent.
 These are pairs of the [type mapping](#type-mapping) above, so its per-record range checks apply.
 No Flink type passes `'sink.strict-numeric-mapping' = 'true'` for an unsigned column, and a wide
 `Decimal` derived with a smaller scale would be rounded, so with that option an `INSERT` into a table
