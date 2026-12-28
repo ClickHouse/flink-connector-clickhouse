@@ -378,20 +378,15 @@ public class ClickHouseCatalogIntegrationTests {
         Assertions.assertEquals("7", rows.get(0).getString("small_s"));
     }
 
-    /** Flink rounds the value before the sink sees it, so strict mapping refuses the insert at planning. */
+    /** The scale is derived, so strict mapping accepts the rounding as it would for a declared DECIMAL. */
     @Test
-    void strictNumericMappingRejectsADecimalFlinkWouldRound() throws Exception {
-        String table = "catalog_strict_decimal";
+    void aWideDecimalIsRoundedToItsDerivedScaleEvenUnderStrictMapping() throws Exception {
+        String table = "catalog_wide_decimal";
         createTable(table, "id Int64, amount Decimal(76, 18)");
         TableEnvironment env = environmentWithCatalog("'sink.strict-numeric-mapping' = 'true'");
-        String values = " VALUES (1, CAST('0.123456789012345678' AS DECIMAL(38, 18)))";
-
-        env.executeSql("DESCRIBE " + inCatalog(table));
-        assertFailsWith(() -> env.executeSql("INSERT INTO " + inCatalog(table) + values),
-                "'amount Decimal(76, 18)'", "remove 'sink.strict-numeric-mapping' from the catalog");
 
         env.executeSql("INSERT INTO " + inCatalog(table)
-                + " /*+ OPTIONS('sink.strict-numeric-mapping' = 'false') */" + values).await();
+                + " VALUES (1, CAST('0.123456789012345678' AS DECIMAL(38, 18)))").await();
 
         List<GenericRecord> rows = readBack("id, toString(amount) AS amount_s", table, 1);
         Assertions.assertEquals(1, rows.size());

@@ -31,14 +31,12 @@ import org.apache.flink.table.factories.FactoryUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
-import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -296,47 +294,6 @@ class ClickHouseCatalogTest {
         assertSame(rejection, e.getCause());
     }
 
-    /** Flink rounds before the sink sees the value, so only the catalog can refuse it. */
-    @Test
-    void strictMappingRefusesADecimalDerivedWithASmallerScale() throws Exception {
-        FakeClickHouse clickHouse = clickHouse();
-        clickHouse.table("analytics", "events", "id Int64, amount Decimal(76, 18), fits Decimal(38, 18)");
-        Map<String, String> lenient = Map.of("sink.strict-numeric-mapping", "false");
-
-        ValidationException byCatalog = assertThrows(ValidationException.class,
-                () -> createSink(clickHouse, STRICT, Map.of(), null));
-        assertTrue(byCatalog.getMessage().contains("'amount Decimal(76, 18)'"), byCatalog.getMessage());
-        assertFalse(byCatalog.getMessage().contains("'fits"), byCatalog.getMessage());
-        assertTrue(byCatalog.getMessage().contains("CREATE TEMPORARY TABLE"), byCatalog.getMessage());
-        assertTrue(byCatalog.getMessage().contains("remove 'sink.strict-numeric-mapping' from the catalog"),
-                byCatalog.getMessage());
-        // Unlike an unsigned column, this one can be redeclared.
-        assertFalse(byCatalog.getMessage().contains("cannot be redeclared"), byCatalog.getMessage());
-
-        ValidationException byHint = assertThrows(ValidationException.class,
-                () -> createSink(clickHouse, Map.of(), STRICT, null));
-        assertTrue(byHint.getMessage().contains("from the statement's OPTIONS hint"), byHint.getMessage());
-
-        createSink(clickHouse, STRICT, lenient, null);
-        createSink(clickHouse, Map.of(), Map.of(), null);
-        createSink(clickHouse(), STRICT, Map.of(), null);
-    }
-
-    /** Skipping the check instead would let a rounded Decimal through. */
-    @Test
-    void strictMappingRefusesATableThatIsNotTheCatalogsOwn() throws Exception {
-        UnaryOperator<CatalogTable> rebuilt = table -> (CatalogTable) Proxy.newProxyInstance(
-                CatalogTable.class.getClassLoader(), new Class<?>[] {CatalogTable.class},
-                (proxy, method, arguments) -> method.invoke(table, arguments));
-
-        ValidationException e = assertThrows(ValidationException.class,
-                () -> createSink(clickHouse(), STRICT, Map.of(), null, rebuilt));
-        assertTrue(e.getMessage().contains("ch.analytics.events"), e.getMessage());
-        assertTrue(e.getMessage().contains("remove 'sink.strict-numeric-mapping' from the catalog"), e.getMessage());
-
-        createSink(clickHouse(), Map.of(), Map.of(), null, rebuilt);
-    }
-
     @Test
     void anyOtherSinkFailureIsPassedOn() {
         ValidationException failure = new ValidationException("Could not read the schema of ClickHouse table");
@@ -362,25 +319,14 @@ class ClickHouseCatalogTest {
     /** The planner hands the factory the catalog's table with the statement's OPTIONS hint merged in. */
     private static void createSink(Map<String, String> catalogOptions, Map<String, String> hint,
                                    ValidationException sinkFailure) throws Exception {
-        createSink(clickHouse(), catalogOptions, hint, sinkFailure);
-    }
-
-    private static void createSink(FakeClickHouse clickHouse, Map<String, String> catalogOptions,
-                                   Map<String, String> hint, ValidationException sinkFailure) throws Exception {
-        createSink(clickHouse, catalogOptions, hint, sinkFailure, UnaryOperator.identity());
-    }
-
-    private static void createSink(FakeClickHouse clickHouse, Map<String, String> catalogOptions,
-                                   Map<String, String> hint, ValidationException sinkFailure,
-                                   UnaryOperator<CatalogTable> handedOver) throws Exception {
         Map<String, String> tableOptions = new HashMap<>(TABLE_OPTIONS);
         tableOptions.putAll(catalogOptions);
         ClickHouseCatalog catalog =
-                new ClickHouseCatalog("ch", "default", tableOptions, clickHouse, new StubSinkFactory(sinkFailure));
+                new ClickHouseCatalog("ch", "default", tableOptions, clickHouse(), new StubSinkFactory(sinkFailure));
         CatalogTable table = (CatalogTable) catalog.getTable(EVENTS);
         Map<String, String> hinted = new HashMap<>(table.getOptions());
         hinted.putAll(hint);
-        ResolvedCatalogTable resolved = new ResolvedCatalogTable(handedOver.apply(table.copy(hinted)),
+        ResolvedCatalogTable resolved = new ResolvedCatalogTable(table.copy(hinted),
                 ResolvedSchema.of(Column.physical("id", DataTypes.BIGINT().notNull())));
 
         DynamicTableSinkFactory factory = (DynamicTableSinkFactory) catalog.getFactory().get();

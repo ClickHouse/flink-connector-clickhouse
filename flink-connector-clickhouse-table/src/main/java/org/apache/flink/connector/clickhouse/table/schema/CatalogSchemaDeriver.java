@@ -32,9 +32,8 @@ public final class CatalogSchemaDeriver {
 
     private CatalogSchemaDeriver() {}
 
-    public static CatalogDerivedSchema derive(TableSchema clickHouseSchema, String qualifiedTable) {
+    public static ResolvedSchema derive(TableSchema clickHouseSchema, String qualifiedTable) {
         List<Column> columns = new ArrayList<>();
-        List<String> roundedDecimalColumns = new ArrayList<>();
         for (ClickHouseColumn column : clickHouseSchema.getColumns()) {
             if (!ServerComputedColumns.isInsertTarget(column)) {
                 continue;
@@ -43,15 +42,14 @@ public final class CatalogSchemaDeriver {
             LogicalType type = flinkType(column, qualifiedTable);
             columns.add(Column.physical(column.getColumnName(), TypeConversions.fromLogicalToDataType(type)));
             if (CatalogTypeDeriver.reducesDecimalScale(column)) {
-                String rounded = "'" + column.getColumnName() + " " + column.getOriginalTypeName() + "'";
-                LOG.warn("ClickHouse column {} of {} is derived as {}, which keeps fewer fractional digits "
+                LOG.warn("ClickHouse column '{} {}' of {} is derived as {}, which keeps fewer fractional digits "
                         + "than the column — Flink rounds inserted values to that scale. Declare the table with "
                         + "CREATE TEMPORARY TABLE to choose another scale.",
-                        rounded, qualifiedTable, type.asSummaryString());
-                roundedDecimalColumns.add(rounded);
+                        column.getColumnName(), column.getOriginalTypeName(), qualifiedTable,
+                        type.asSummaryString());
             }
         }
-        return new CatalogDerivedSchema(ResolvedSchema.of(columns), roundedDecimalColumns);
+        return ResolvedSchema.of(columns);
     }
 
     /** {@link SchemaResolver} refuses the name as a sink column, so no derived schema may carry it. */

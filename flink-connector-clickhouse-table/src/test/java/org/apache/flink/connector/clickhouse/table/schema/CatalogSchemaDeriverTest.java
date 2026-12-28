@@ -42,7 +42,7 @@ class CatalogSchemaDeriverTest {
     }
 
     private static LogicalType derived(String clickHouseType) {
-        return CatalogSchemaDeriver.derive(clickHouseSchema(clickHouseType), TABLE).flinkSchema
+        return CatalogSchemaDeriver.derive(clickHouseSchema(clickHouseType), TABLE)
                 .getColumnDataTypes().get(0).getLogicalType();
     }
 
@@ -183,7 +183,7 @@ class CatalogSchemaDeriverTest {
     @MethodSource("writableColumns")
     void everyDerivedSchemaPassesTheSinksOwnResolution(String clickHouseType) {
         TableSchema clickHouseSchema = clickHouseSchema(clickHouseType);
-        ResolvedSchema flinkSchema = CatalogSchemaDeriver.derive(clickHouseSchema, TABLE).flinkSchema;
+        ResolvedSchema flinkSchema = CatalogSchemaDeriver.derive(clickHouseSchema, TABLE);
 
         List<ResolvedColumnMapping> mappings = SchemaResolver.resolve(flinkSchema, clickHouseSchema,
                 new SchemaResolverOptions("analytics", "events", ZoneOffset.UTC, false));
@@ -259,7 +259,7 @@ class CatalogSchemaDeriverTest {
         setDefault(schema, "alias", ClickHouseColumn.DefaultValue.ALIAS);
         setDefault(schema, "ephemeral", ClickHouseColumn.DefaultValue.EPHEMERAL);
 
-        assertEquals(List.of("id", "with_default"), CatalogSchemaDeriver.derive(schema, TABLE).flinkSchema.getColumnNames());
+        assertEquals(List.of("id", "with_default"), CatalogSchemaDeriver.derive(schema, TABLE).getColumnNames());
     }
 
     private static void setDefault(TableSchema schema, String column, ClickHouseColumn.DefaultValue kind) {
@@ -273,7 +273,7 @@ class CatalogSchemaDeriverTest {
         TableSchema schema = clickHouseSchema("Int64", "Enum8('a' = 1)");
         setDefault(schema, "c1", ClickHouseColumn.DefaultValue.MATERIALIZED);
 
-        assertEquals(List.of("c0"), CatalogSchemaDeriver.derive(schema, TABLE).flinkSchema.getColumnNames());
+        assertEquals(List.of("c0"), CatalogSchemaDeriver.derive(schema, TABLE).getColumnNames());
     }
 
     /** With the default {@code flatten_nested = 1} a Nested column arrives as dotted Array columns. */
@@ -284,7 +284,7 @@ class CatalogSchemaDeriverTest {
                 ClickHouseColumn.of("n.a", "Array(Int32)"),
                 ClickHouseColumn.of("n.b", "Array(String)")));
 
-        ResolvedSchema derived = CatalogSchemaDeriver.derive(schema, TABLE).flinkSchema;
+        ResolvedSchema derived = CatalogSchemaDeriver.derive(schema, TABLE);
 
         assertEquals(List.of("id", "n.a", "n.b"), derived.getColumnNames());
         assertEquals(flink("ARRAY<INT NOT NULL> NOT NULL"), derived.getColumnDataTypes().get(1).getLogicalType());

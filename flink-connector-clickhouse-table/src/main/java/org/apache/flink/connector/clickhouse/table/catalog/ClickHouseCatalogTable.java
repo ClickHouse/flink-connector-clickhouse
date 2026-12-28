@@ -1,9 +1,9 @@
 package org.apache.flink.connector.clickhouse.table.catalog;
 
-import org.apache.flink.connector.clickhouse.table.schema.CatalogDerivedSchema;
 import org.apache.flink.table.api.Schema;
 import org.apache.flink.table.catalog.CatalogBaseTable;
 import org.apache.flink.table.catalog.CatalogTable;
+import org.apache.flink.table.catalog.ResolvedSchema;
 
 import java.util.Collections;
 import java.util.HashMap;
@@ -18,22 +18,17 @@ import java.util.Optional;
  */
 final class ClickHouseCatalogTable implements CatalogTable {
 
-    private final CatalogDerivedSchema schema;
+    private final ResolvedSchema schema;
     private final Map<String, String> options;
 
-    ClickHouseCatalogTable(CatalogDerivedSchema schema, Map<String, String> options) {
+    ClickHouseCatalogTable(ResolvedSchema schema, Map<String, String> options) {
         this.schema = Objects.requireNonNull(schema, "schema");
         this.options = Collections.unmodifiableMap(new HashMap<>(options));
     }
 
-    /** The columns strict numeric mapping refuses, since their derived DECIMAL has a smaller scale. */
-    List<String> roundedDecimalColumns() {
-        return schema.roundedDecimalColumns;
-    }
-
     @Override
     public Schema getUnresolvedSchema() {
-        return Schema.newBuilder().fromResolvedSchema(schema.flinkSchema).build();
+        return Schema.newBuilder().fromResolvedSchema(schema).build();
     }
 
     @Override

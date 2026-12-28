@@ -307,7 +307,7 @@ The derived schema is the one you would declare by hand:
 | `UInt8` / `UInt16` / `UInt32` / `UInt64` | `SMALLINT` / `INT` / `BIGINT` / `DECIMAL(20, 0)` |
 | `Int128`, `Int256`, `UInt128`, `UInt256` | `DECIMAL(38, 0)` |
 | `Float32` / `Float64` | `FLOAT` / `DOUBLE` |
-| `Decimal(p, s)`, `Decimal32/64/128/256(s)` | `DECIMAL(p, s)`; beyond Flink's 38 digits the integer digits come first and the scale keeps the rest, at least `min(s, 6)`: `Decimal(76, 50)` is `DECIMAL(38, 12)`, `Decimal256(20)` is `DECIMAL(38, 6)`. Flink rounds inserted values to that smaller scale, which is logged as a warning and rejected under `sink.strict-numeric-mapping`; to keep more fractional digits, declare the table with `CREATE TEMPORARY TABLE` and the scale you need |
+| `Decimal(p, s)`, `Decimal32/64/128/256(s)` | `DECIMAL(p, s)`; beyond Flink's 38 digits the integer digits come first and the scale keeps the rest, at least `min(s, 6)`: `Decimal(76, 50)` is `DECIMAL(38, 12)`, `Decimal256(20)` is `DECIMAL(38, 6)`. Flink rounds inserted values to that smaller scale, which is logged as a warning; to keep more fractional digits, declare the table with `CREATE TEMPORARY TABLE` and the scale you need |
 | `String`, `FixedString(n)`, `UUID`, `JSON` | `STRING` |
 | `Date`, `Date32` | `DATE` |
 | `DateTime`, `DateTime64(s)` | `TIMESTAMP(0)`, `TIMESTAMP(s)` — a wall clock in `sink.timezone` |
@@ -321,9 +321,8 @@ A column is `NOT NULL` unless it is `Nullable(...)`. `Nullable(UInt8/16/32/64)` 
 that derives it nullable, which changes the schema `DESCRIBE` shows for such a table.
 `LowCardinality` and a top-level `SimpleAggregateFunction` are transparent.
 These are pairs of the [type mapping](#type-mapping) above, so its per-record range checks apply.
-No Flink type passes `'sink.strict-numeric-mapping' = 'true'` for an unsigned column, and a wide
-`Decimal` derived with a smaller scale would be rounded, so with that option an `INSERT` into a table
-that has either is rejected at planning: leave the option off the
+No Flink type passes `'sink.strict-numeric-mapping' = 'true'` for an unsigned column, so with that
+option an `INSERT` into a table that has one is rejected at planning: leave the option off the
 catalog, or override it for a statement with `/*+ OPTIONS('sink.strict-numeric-mapping' = 'false') */`.
 
 What the catalog does not do:
