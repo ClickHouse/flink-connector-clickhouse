@@ -7,14 +7,14 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
-/** What {@link SchemaDeriver} makes of a ClickHouse table. */
-public final class DerivedSchema {
+/** What {@link CatalogSchemaDeriver} makes of a ClickHouse table. */
+public final class CatalogDerivedSchema {
 
     public final ResolvedSchema flinkSchema;
     /** The columns, as {@code 'name type'}, whose values Flink rounds to the smaller scale derived for them. */
     public final List<String> roundedDecimalColumns;
 
-    DerivedSchema(ResolvedSchema flinkSchema, List<String> roundedDecimalColumns) {
+    CatalogDerivedSchema(ResolvedSchema flinkSchema, List<String> roundedDecimalColumns) {
         this.flinkSchema = Objects.requireNonNull(flinkSchema, "flinkSchema");
         this.roundedDecimalColumns = Collections.unmodifiableList(new ArrayList<>(roundedDecimalColumns));
     }
@@ -24,10 +24,10 @@ public final class DerivedSchema {
         if (this == other) {
             return true;
         }
-        if (!(other instanceof DerivedSchema)) {
+        if (!(other instanceof CatalogDerivedSchema)) {
             return false;
         }
-        DerivedSchema that = (DerivedSchema) other;
+        CatalogDerivedSchema that = (CatalogDerivedSchema) other;
         return flinkSchema.equals(that.flinkSchema) && roundedDecimalColumns.equals(that.roundedDecimalColumns);
     }
 

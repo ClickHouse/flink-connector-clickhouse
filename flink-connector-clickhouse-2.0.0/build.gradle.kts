@@ -132,6 +132,7 @@ val checkCrossVersionCopiesInSync by tasks.registering {
         "src/main/java/org/apache/flink/connector/clickhouse/table/ClickHouseCatalogFactory.java",
         "src/main/java/org/apache/flink/connector/clickhouse/table/ClickHouseDynamicTableSink.java",
         "src/main/java/org/apache/flink/connector/clickhouse/table/ClickHouseDynamicTableSinkFactory.java",
+        "src/main/java/org/apache/flink/connector/clickhouse/table/CatalogPlanningMetadataClient.java",
         "src/main/resources/META-INF/services/org.apache.flink.table.factories.Factory",
         "src/main/java/org/apache/flink/connector/clickhouse/sink/ClickHouseClientConfig.java",
         "src/main/java/org/apache/flink/connector/clickhouse/sink/ClickHouseAsyncSinkBuilder.java",

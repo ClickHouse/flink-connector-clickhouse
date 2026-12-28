@@ -285,6 +285,8 @@ class ClickHouseCatalogTest {
         assertTrue(byCatalog.getMessage().contains("CREATE TEMPORARY TABLE"), byCatalog.getMessage());
         assertTrue(byCatalog.getMessage().contains("remove 'sink.strict-numeric-mapping' from the catalog"),
                 byCatalog.getMessage());
+        // Unlike an unsigned column, this one can be redeclared.
+        assertFalse(byCatalog.getMessage().contains("cannot be redeclared"), byCatalog.getMessage());
 
         ValidationException byHint = assertThrows(ValidationException.class,
                 () -> createSink(clickHouse, Map.of(), STRICT, null));
@@ -440,7 +442,7 @@ class ClickHouseCatalogTest {
     }
 
     /** Answers the catalog's queries by the system table they read and the parameters they bind. */
-    private static final class FakeClickHouse implements ClickHouseMetadataClient {
+    private static final class FakeClickHouse implements CatalogMetadataClient {
 
         private final Map<String, String> databaseComments = new LinkedHashMap<>();
         private final Map<String, Map<String, String>> tables = new LinkedHashMap<>();

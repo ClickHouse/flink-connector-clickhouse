@@ -1,6 +1,6 @@
 package org.apache.flink.connector.clickhouse.table.catalog;
 
-import org.apache.flink.connector.clickhouse.table.schema.DerivedSchema;
+import org.apache.flink.connector.clickhouse.table.schema.CatalogDerivedSchema;
 import org.apache.flink.table.api.Schema;
 import org.apache.flink.table.catalog.CatalogBaseTable;
 import org.apache.flink.table.catalog.CatalogTable;
@@ -18,10 +18,10 @@ import java.util.Optional;
  */
 final class ClickHouseCatalogTable implements CatalogTable {
 
-    private final DerivedSchema schema;
+    private final CatalogDerivedSchema schema;
     private final Map<String, String> options;
 
-    ClickHouseCatalogTable(DerivedSchema schema, Map<String, String> options) {
+    ClickHouseCatalogTable(CatalogDerivedSchema schema, Map<String, String> options) {
         this.schema = Objects.requireNonNull(schema, "schema");
         this.options = Collections.unmodifiableMap(new HashMap<>(options));
     }

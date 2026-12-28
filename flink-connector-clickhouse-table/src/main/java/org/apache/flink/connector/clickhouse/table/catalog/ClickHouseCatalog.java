@@ -1,9 +1,8 @@
 package org.apache.flink.connector.clickhouse.table.catalog;
 
-import com.clickhouse.client.api.ServerException;
 import com.clickhouse.client.api.metadata.TableSchema;
 
-import org.apache.flink.connector.clickhouse.table.schema.SchemaDeriver;
+import org.apache.flink.connector.clickhouse.table.schema.CatalogSchemaDeriver;
 import org.apache.flink.connector.clickhouse.table.schema.SchemaResolverOptions;
 import org.apache.flink.table.api.ValidationException;
 import org.apache.flink.table.catalog.AbstractCatalog;
@@ -24,13 +23,11 @@ import org.apache.flink.table.catalog.stats.CatalogTableStatistics;
 import org.apache.flink.table.expressions.Expression;
 import org.apache.flink.table.factories.DynamicTableSinkFactory;
 import org.apache.flink.table.factories.Factory;
-import org.apache.flink.util.ExceptionUtils;
 
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 
 import static org.apache.flink.connector.clickhouse.table.ClickHouseConnectorOptions.DATABASE;
@@ -46,31 +43,16 @@ import static org.apache.flink.connector.clickhouse.table.catalog.ClickHouseCata
  */
 public class ClickHouseCatalog extends AbstractCatalog {
 
-    private static final String LIST_DATABASES = "SELECT name FROM system.databases ORDER BY name";
-    private static final String DATABASE_COMMENT =
-            "SELECT comment FROM system.databases WHERE name = {database:String}";
-    // Temporary tables carry an empty database name, so no listing returns them.
-    private static final String LIST_TABLES =
-            "SELECT name FROM system.tables WHERE database = {database:String} ORDER BY name";
-    private static final String FIND_TABLE =
-            "SELECT name FROM system.tables WHERE database = {database:String} AND name = {table:String}";
-
-    /** The server's code for a DESCRIBE whose database is absent; {@link ServerException#TABLE_NOT_FOUND} is the table's. */
-    private static final int UNKNOWN_DATABASE = 81;
-
-    /** The server checks grants before existence, so it answers this for a missing table the user has no grant on. */
-    private static final int ACCESS_DENIED = 497;
-
     /** Every option of a table but its {@code database} and {@code table}. */
     private final Map<String, String> tableOptions;
-    private final ClickHouseMetadataClient metadata;
+    private final CatalogMetadataReader metadata;
     private final ClickHouseCatalogSinkFactory sinkFactory;
 
     public ClickHouseCatalog(String name, String defaultDatabase, Map<String, String> tableOptions,
-                             ClickHouseMetadataClient metadata, DynamicTableSinkFactory sinkFactory) {
+                             CatalogMetadataClient metadata, DynamicTableSinkFactory sinkFactory) {
         super(name, defaultDatabase);
         this.tableOptions = Collections.unmodifiableMap(new HashMap<>(tableOptions));
-        this.metadata = Objects.requireNonNull(metadata, "metadata");
+        this.metadata = new CatalogMetadataReader(metadata);
         this.sinkFactory = new ClickHouseCatalogSinkFactory(sinkFactory, this.tableOptions);
     }
 
@@ -96,26 +78,19 @@ public class ClickHouseCatalog extends AbstractCatalog {
 
     @Override
     public List<String> listDatabases() throws CatalogException {
-        return metadata.queryColumn(LIST_DATABASES, Collections.emptyMap());
+        return metadata.listDatabases();
     }
 
     @Override
     public CatalogDatabase getDatabase(String databaseName) throws DatabaseNotExistException, CatalogException {
-        return databaseComment(databaseName)
+        return metadata.databaseComment(databaseName)
                 .map(comment -> new Database(Collections.emptyMap(), comment))
                 .orElseThrow(() -> new DatabaseNotExistException(getName(), databaseName));
     }
 
     @Override
     public boolean databaseExists(String databaseName) throws CatalogException {
-        return databaseComment(databaseName).isPresent();
-    }
-
-    /** Empty when the database does not exist. */
-    private Optional<String> databaseComment(String databaseName) {
-        List<String> comments =
-                metadata.queryColumn(DATABASE_COMMENT, Collections.singletonMap("database", databaseName));
-        return comments.isEmpty() ? Optional.empty() : Optional.of(Objects.toString(comments.get(0), ""));
+        return metadata.databaseComment(databaseName).isPresent();
     }
 
     // ------------------------------------------------------------------------------------
@@ -125,7 +100,7 @@ public class ClickHouseCatalog extends AbstractCatalog {
     /** ClickHouse views are listed here too: to Flink they are tables, not expandable queries. */
     @Override
     public List<String> listTables(String databaseName) throws DatabaseNotExistException, CatalogException {
-        List<String> tables = metadata.queryColumn(LIST_TABLES, Collections.singletonMap("database", databaseName));
+        List<String> tables = metadata.listTables(databaseName);
         // Only an empty answer leaves open whether the database exists.
         if (tables.isEmpty() && !databaseExists(databaseName)) {
             throw new DatabaseNotExistException(getName(), databaseName);
@@ -140,10 +115,7 @@ public class ClickHouseCatalog extends AbstractCatalog {
 
     @Override
     public boolean tableExists(ObjectPath tablePath) throws CatalogException {
-        Map<String, Object> parameters = new HashMap<>();
-        parameters.put("database", tablePath.getDatabaseName());
-        parameters.put("table", tablePath.getObjectName());
-        return !metadata.queryColumn(FIND_TABLE, parameters).isEmpty();
+        return metadata.tableExists(tablePath);
     }
 
     @Override
@@ -155,14 +127,11 @@ public class ClickHouseCatalog extends AbstractCatalog {
 
         TableSchema clickHouseSchema;
         try {
-            clickHouseSchema = metadata.describe(options);
-        } catch (RuntimeException e) {
-            if (isAbsent(tablePath, e)) {
-                throw new TableNotExistException(getName(), tablePath, e);
-            }
-            throw e;
+            clickHouseSchema = metadata.describe(tablePath, options);
+        } catch (CatalogMetadataReader.TableAbsentException e) {
+            throw new TableNotExistException(getName(), tablePath, e.getCause());
         }
-        return new ClickHouseCatalogTable(SchemaDeriver.derive(clickHouseSchema, tablePath.getFullName()), options);
+        return new ClickHouseCatalogTable(CatalogSchemaDeriver.derive(clickHouseSchema, tablePath.getFullName()), options);
     }
 
     /** A name needing quotes would be spliced into the DESCRIBE unquoted and could read another table. */
@@ -177,16 +146,6 @@ public class ClickHouseCatalog extends AbstractCatalog {
                 "ClickHouse table %s cannot be used through the connector: its name needs quoting "
                 + "in SQL, and the ClickHouse client concatenates table names unquoted — only "
                 + "names matching [a-zA-Z_][a-zA-Z0-9_]* work.", tablePath.getFullName()));
-    }
-
-    private boolean isAbsent(ObjectPath tablePath, Throwable describeFailure) {
-        int code = ExceptionUtils.findThrowable(describeFailure, ServerException.class)
-                .map(ServerException::getCode)
-                .orElse(ServerException.CODE_UNKNOWN);
-        if (code == ServerException.TABLE_NOT_FOUND || code == UNKNOWN_DATABASE) {
-            return true;
-        }
-        return code == ACCESS_DENIED && !tableExists(tablePath);
     }
 
     /** The planner builds the sinks of this catalog's tables through it, so their errors can name the catalog. */

@@ -15,7 +15,8 @@ import static org.apache.flink.connector.clickhouse.table.ClickHouseConnectorOpt
 
 /**
  * The connector's sink factory as {@link ClickHouseCatalog} hands it to the planner: the same sink,
- * with a strict-mapping rejection that names what the user of a derived schema can change.
+ * with strict numeric mapping extended to derived Decimals, and its rejections naming what the user
+ * of a derived schema can change.
  */
 final class ClickHouseCatalogSinkFactory implements DynamicTableSinkFactory {
 
@@ -50,17 +51,18 @@ final class ClickHouseCatalogSinkFactory implements DynamicTableSinkFactory {
 
     @Override
     public DynamicTableSink createDynamicTableSink(Context context) {
+        DynamicTableSink sink;
         try {
-            DynamicTableSink sink = sinkFactory.createDynamicTableSink(context);
-            checkNoDecimalIsRounded(context.getCatalogTable());
-            return sink;
+            sink = sinkFactory.createDynamicTableSink(context);
         } catch (ValidationException e) {
-            throw withCatalogRemedy(e, context.getCatalogTable().getOptions());
+            throw isStrictRejection(e, context.getCatalogTable().getOptions()) ? withCatalogRemedy(e) : e;
         }
+        checkNoDecimalIsRounded(context.getCatalogTable());
+        return sink;
     }
 
     /** Checked here, as the sink cannot tell a derived scale from one the user chose. */
-    private static void checkNoDecimalIsRounded(ResolvedCatalogTable table) {
+    private void checkNoDecimalIsRounded(ResolvedCatalogTable table) {
         if (!isStrict(table.getOptions()) || !(table.getOrigin() instanceof ClickHouseCatalogTable)) {
             return;
         }
@@ -68,28 +70,31 @@ final class ClickHouseCatalogSinkFactory implements DynamicTableSinkFactory {
         if (!rounded.isEmpty()) {
             throw new ValidationException(String.format(
                     "ClickHouse column(s) %s have more fractional digits than the DECIMAL derived for them, so "
-                    + "Flink rounds inserted values, which '%s' forbids. To keep more digits, declare the table "
-                    + "with CREATE TEMPORARY TABLE and the scale you need.",
-                    String.join(", ", rounded), SINK_STRICT_NUMERIC_MAPPING.key()));
+                    + "Flink rounds inserted values, which '%s' forbids. To accept the rounding, %s. To keep "
+                    + "more digits, declare the table with CREATE TEMPORARY TABLE and the scale you need.",
+                    String.join(", ", rounded), SINK_STRICT_NUMERIC_MAPPING.key(), turnStrictMappingOff()));
         }
     }
 
-    /** A strict-mapping rejection is told by its wording: Flink's unsupported-option error lists the option's key too. */
-    private ValidationException withCatalogRemedy(ValidationException failure, Map<String, String> tableOptions) {
-        String option = SINK_STRICT_NUMERIC_MAPPING.key();
-        boolean strictRejection = isStrict(tableOptions)
+    /** Told by its wording: Flink's unsupported-option error lists the option's key too. */
+    private static boolean isStrictRejection(ValidationException failure, Map<String, String> tableOptions) {
+        return isStrict(tableOptions)
                 && failure.getMessage() != null
-                && failure.getMessage().contains("which '" + option + "' forbids");
-        if (!strictRejection) {
-            return failure;
-        }
-        String remedy = strictCatalog
+                && failure.getMessage().contains("which '" + SINK_STRICT_NUMERIC_MAPPING.key() + "' forbids");
+    }
+
+    private ValidationException withCatalogRemedy(ValidationException failure) {
+        return new ValidationException(String.format(
+                "%s A catalog table's Flink types are derived, so this one cannot be redeclared: %s.",
+                failure.getMessage(), turnStrictMappingOff()), failure);
+    }
+
+    private String turnStrictMappingOff() {
+        String option = SINK_STRICT_NUMERIC_MAPPING.key();
+        return strictCatalog
                 ? String.format("remove '%s' from the catalog, or override it for a statement with "
                         + "/*+ OPTIONS('%s' = 'false') */", option, option)
                 : String.format("remove '%s' from the statement's OPTIONS hint", option);
-        return new ValidationException(String.format(
-                "%s A catalog table's Flink types are derived, so this one cannot be redeclared: %s.",
-                failure.getMessage(), remedy), failure);
     }
 
     private static boolean isStrict(Map<String, String> options) {
