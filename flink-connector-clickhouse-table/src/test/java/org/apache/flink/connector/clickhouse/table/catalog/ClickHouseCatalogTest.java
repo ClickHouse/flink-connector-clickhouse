@@ -17,6 +17,7 @@ import org.apache.flink.table.catalog.ObjectIdentifier;
 import org.apache.flink.table.catalog.ObjectPath;
 import org.apache.flink.table.catalog.ResolvedCatalogTable;
 import org.apache.flink.table.catalog.ResolvedSchema;
+import org.apache.flink.table.catalog.exceptions.CatalogException;
 import org.apache.flink.table.catalog.exceptions.DatabaseNotExistException;
 import org.apache.flink.table.catalog.exceptions.FunctionNotExistException;
 import org.apache.flink.table.catalog.exceptions.PartitionNotExistException;
@@ -195,15 +196,38 @@ class ClickHouseCatalogTest {
         assertThrows(TableNotExistException.class, () -> catalog.getTable(new ObjectPath("nope", "events")));
     }
 
-    /** Only the server's "unknown table" answers mean absence; any other failure must stay visible. */
+    /** Absence is read from system.tables, not from how the DESCRIBE failure is worded or wrapped. */
     @Test
-    void anyOtherDescribeFailureIsPassedOn() {
+    void aTableThatIsNotListedIsMissingWhateverItsDescribeFailureCarries() {
+        FakeClickHouse clickHouse = clickHouse();
+        clickHouse.describeFailure = new ValidationException("Could not read the schema of ClickHouse table");
+
+        TableNotExistException e = assertThrows(TableNotExistException.class,
+                () -> catalog(clickHouse).getTable(new ObjectPath("analytics", "nope")));
+        assertSame(clickHouse.describeFailure, e.getCause());
+    }
+
+    /** The failure of a table that system.tables lists must stay visible. */
+    @Test
+    void theDescribeFailureOfAListedTableIsPassedOn() {
         FakeClickHouse clickHouse = clickHouse();
         clickHouse.describeFailure = describeFailure(241, "Memory limit exceeded");
 
         ValidationException e = assertThrows(ValidationException.class, () -> catalog(clickHouse).getTable(EVENTS));
         assertSame(clickHouse.describeFailure, e);
-        assertEquals(0, clickHouse.queries);
+        assertEquals(1, clickHouse.queries);
+    }
+
+    /** An outage fails both reads, and must not turn the table into a missing one. */
+    @Test
+    void aListingThatFailsTooLeavesTheDescribeFailure() {
+        FakeClickHouse clickHouse = clickHouse();
+        clickHouse.describeFailure = new ValidationException("Could not read the schema of ClickHouse table");
+        clickHouse.queryFailure = new CatalogException("Could not read the metadata of ClickHouse");
+
+        ValidationException e = assertThrows(ValidationException.class, () -> catalog(clickHouse).getTable(EVENTS));
+        assertSame(clickHouse.describeFailure, e);
+        assertSame(clickHouse.queryFailure, e.getSuppressed()[0]);
     }
 
     /** The planner asks for names like default_catalog as tables, and a user granted single tables is denied those. */
@@ -470,6 +494,7 @@ class ClickHouseCatalogTest {
         private final Map<String, Map<String, String>> tables = new LinkedHashMap<>();
         private final List<ObjectPath> described = new ArrayList<>();
         private ValidationException describeFailure;
+        private CatalogException queryFailure;
         private int queries;
 
         void database(String name, String comment) {
@@ -484,6 +509,9 @@ class ClickHouseCatalogTest {
         @Override
         public List<String> queryColumn(String sql, Map<String, Object> parameters) {
             queries++;
+            if (queryFailure != null) {
+                throw queryFailure;
+            }
             Object database = parameters.get("database");
             if (sql.contains("system.databases")) {
                 if (database == null) {

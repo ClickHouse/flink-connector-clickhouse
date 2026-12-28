@@ -14,9 +14,6 @@ public interface CatalogMetadataClient {
     /** The first column of each row of {@code sql}, with {@code parameters} bound server-side. */
     List<String> queryColumn(String sql, Map<String, Object> parameters);
 
-    /**
-     * The columns of {@code table} in {@code database}, as the sink's planning reads them.
-     * A failure keeps the client's {@code ServerException} as a cause, since its code tells a missing table.
-     */
+    /** The columns of {@code table} in {@code database}, as the sink's planning reads them. */
     TableSchema describe(String database, String table);
 }

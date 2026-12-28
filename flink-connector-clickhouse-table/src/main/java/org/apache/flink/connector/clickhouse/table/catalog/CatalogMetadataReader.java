@@ -1,10 +1,8 @@
 package org.apache.flink.connector.clickhouse.table.catalog;
 
-import com.clickhouse.client.api.ServerException;
 import com.clickhouse.client.api.metadata.TableSchema;
 
 import org.apache.flink.table.catalog.ObjectPath;
-import org.apache.flink.util.ExceptionUtils;
 
 import java.util.Collections;
 import java.util.HashMap;
@@ -15,7 +13,7 @@ import java.util.Optional;
 
 /**
  * What {@link ClickHouseCatalog} asks of ClickHouse, in terms of databases and tables: holds the
- * {@code system} queries and knows which server errors mean that a table is absent.
+ * {@code system} queries, whose listing of a table decides whether it exists.
  */
 final class CatalogMetadataReader {
 
@@ -27,12 +25,6 @@ final class CatalogMetadataReader {
             "SELECT name FROM system.tables WHERE database = {database:String} ORDER BY name";
     private static final String FIND_TABLE =
             "SELECT name FROM system.tables WHERE database = {database:String} AND name = {table:String}";
-
-    /** The server's code for a DESCRIBE whose database is absent; {@link ServerException#TABLE_NOT_FOUND} is the table's. */
-    private static final int UNKNOWN_DATABASE = 81;
-
-    /** The server checks grants before existence, so it answers this for a missing table the user has no grant on. */
-    private static final int ACCESS_DENIED = 497;
 
     private final CatalogMetadataClient client;
 
@@ -63,29 +55,32 @@ final class CatalogMetadataReader {
         return !client.queryColumn(FIND_TABLE, parameters).isEmpty();
     }
 
-    /** Any failure but the table's absence is passed on as is. */
+    /**
+     * A failure is passed on as is for a table {@code system.tables} lists. The listing decides, not the
+     * server's error: a user without a grant is answered "access denied" for a missing table too.
+     */
     TableSchema describe(ObjectPath table) throws TableAbsentException {
         try {
             return client.describe(table.getDatabaseName(), table.getObjectName());
-        } catch (RuntimeException e) {
-            if (isAbsent(table, e)) {
-                throw new TableAbsentException(e);
+        } catch (RuntimeException describeFailure) {
+            if (isListed(table, describeFailure)) {
+                throw describeFailure;
             }
-            throw e;
+            throw new TableAbsentException(describeFailure);
         }
     }
 
-    private boolean isAbsent(ObjectPath table, Throwable describeFailure) {
-        int code = ExceptionUtils.findThrowable(describeFailure, ServerException.class)
-                .map(ServerException::getCode)
-                .orElse(ServerException.CODE_UNKNOWN);
-        if (code == ServerException.TABLE_NOT_FOUND || code == UNKNOWN_DATABASE) {
+    private boolean isListed(ObjectPath table, RuntimeException describeFailure) {
+        try {
+            return tableExists(table);
+        } catch (RuntimeException listingFailure) {
+            // A listing that fails too says nothing of the table, so the first failure stands.
+            describeFailure.addSuppressed(listingFailure);
             return true;
         }
-        return code == ACCESS_DENIED && !tableExists(table);
     }
 
-    /** The table or its database does not exist; the cause is the server's answer. */
+    /** {@code system.tables} does not list the table; the cause is the DESCRIBE that failed. */
     static final class TableAbsentException extends Exception {
 
         private static final long serialVersionUID = 1L;
