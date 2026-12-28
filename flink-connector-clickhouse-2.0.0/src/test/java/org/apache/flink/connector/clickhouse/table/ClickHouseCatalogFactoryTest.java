@@ -65,7 +65,7 @@ class ClickHouseCatalogFactoryTest {
 
     /** The catalog's DESCRIBE reads a table through the very options the planner will hand the sink factory. */
     @Test void aTableIsDescribedThroughTheOptionsItIsReturnedWith() {
-        Map<String, String> tableOptions = ClickHouseCatalogFactory.tableOptions(
+        Map<String, String> tableOptions = new ClickHouseCatalogFactory().tableOptions(
                 Map.of("url", "http://localhost:1", "username", "default", "default-database", "analytics"));
         Map<String, String> returnedWith = new HashMap<>(tableOptions);
         returnedWith.put("database", "analytics");
@@ -145,6 +145,6 @@ class ClickHouseCatalogFactoryTest {
         assertEquals(
                 Map.of("connector", "clickhouse", "url", "http://localhost:1", "username", "default",
                         "sink.max-retries", "3", "clickhouse.server.async_insert", "1"),
-                ClickHouseCatalogFactory.tableOptions(catalogOptions));
+                new ClickHouseCatalogFactory().tableOptions(catalogOptions));
     }
 }

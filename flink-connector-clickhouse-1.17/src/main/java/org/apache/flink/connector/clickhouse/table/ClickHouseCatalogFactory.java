@@ -8,6 +8,7 @@ import org.apache.flink.table.factories.CatalogFactory;
 import org.apache.flink.table.factories.FactoryUtil;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 
@@ -66,11 +67,21 @@ public class ClickHouseCatalogFactory implements CatalogFactory {
     }
 
     /** What every table of the catalog is returned with, short of its own database and table. */
-    static Map<String, String> tableOptions(Map<String, String> catalogOptions) {
+    Map<String, String> tableOptions(Map<String, String> catalogOptions) {
         Map<String, String> tableOptions = new HashMap<>(catalogOptions);
-        tableOptions.remove(DEFAULT_DATABASE.key());
+        catalogOnlyOptions().forEach(option -> tableOptions.remove(option.key()));
         tableOptions.put(FactoryUtil.CONNECTOR.key(), ClickHouseDynamicTableSinkFactory.IDENTIFIER);
         return tableOptions;
+    }
+
+    /** The sink factory refuses an option it does not declare, so these stay off the tables. */
+    private Set<ConfigOption<?>> catalogOnlyOptions() {
+        ClickHouseDynamicTableSinkFactory sinkFactory = new ClickHouseDynamicTableSinkFactory();
+        Set<ConfigOption<?>> options = new HashSet<>(requiredOptions());
+        options.addAll(optionalOptions());
+        options.removeAll(sinkFactory.requiredOptions());
+        options.removeAll(sinkFactory.optionalOptions());
+        return options;
     }
 
     /** The table options as the catalog's own queries use them. */
