@@ -1,6 +1,7 @@
 package org.apache.flink.connector.clickhouse.table.catalog;
 
 import org.apache.flink.table.api.Schema;
+import org.apache.flink.table.api.ValidationException;
 import org.apache.flink.table.catalog.CatalogBaseTable;
 import org.apache.flink.table.catalog.CatalogTable;
 import org.apache.flink.table.catalog.ResolvedSchema;
@@ -20,15 +21,34 @@ final class ClickHouseCatalogTable implements CatalogTable {
 
     private final ResolvedSchema schema;
     private final Map<String, String> options;
+    private final String unwritableReason;
+    private final Throwable unwritableCause;
 
-    ClickHouseCatalogTable(ResolvedSchema schema, Map<String, String> options) {
+    /**
+     * @param unwritableReason why no INSERT can write the table; null when one can
+     * @param unwritableCause  the failure behind the reason, if any
+     */
+    ClickHouseCatalogTable(ResolvedSchema schema, Map<String, String> options, String unwritableReason,
+                           Throwable unwritableCause) {
         this.schema = Objects.requireNonNull(schema, "schema");
         this.options = Collections.unmodifiableMap(new HashMap<>(options));
+        this.unwritableReason = unwritableReason;
+        this.unwritableCause = unwritableCause;
     }
 
+    void checkWritable() {
+        if (unwritableReason != null) {
+            throw new ValidationException(unwritableReason, unwritableCause);
+        }
+    }
+
+    /** Column by column, as {@code fromResolvedSchema} drops the comments. */
     @Override
     public Schema getUnresolvedSchema() {
-        return Schema.newBuilder().fromResolvedSchema(schema).build();
+        Schema.Builder builder = Schema.newBuilder();
+        schema.getColumns().forEach(column ->
+                builder.column(column.getName(), column.getDataType()).withComment(column.getComment().orElse(null)));
+        return builder.build();
     }
 
     @Override
@@ -59,7 +79,7 @@ final class ClickHouseCatalogTable implements CatalogTable {
     /** The planner's hook for {@code OPTIONS} hints. */
     @Override
     public CatalogTable copy(Map<String, String> newOptions) {
-        return new ClickHouseCatalogTable(schema, newOptions);
+        return new ClickHouseCatalogTable(schema, newOptions, unwritableReason, unwritableCause);
     }
 
     @Override
@@ -81,11 +101,12 @@ final class ClickHouseCatalogTable implements CatalogTable {
             return false;
         }
         ClickHouseCatalogTable that = (ClickHouseCatalogTable) other;
-        return schema.equals(that.schema) && options.equals(that.options);
+        return schema.equals(that.schema) && options.equals(that.options)
+                && Objects.equals(unwritableReason, that.unwritableReason);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(schema, options);
+        return Objects.hash(schema, options, unwritableReason);
     }
 }

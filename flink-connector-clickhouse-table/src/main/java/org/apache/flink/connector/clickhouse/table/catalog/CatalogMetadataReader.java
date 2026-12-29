@@ -25,6 +25,8 @@ final class CatalogMetadataReader {
             "SELECT name FROM system.tables WHERE database = {database:String} ORDER BY name";
     private static final String FIND_TABLE =
             "SELECT name FROM system.tables WHERE database = {database:String} AND name = {table:String}";
+    private static final String LIST_COLUMNS =
+            "SELECT name FROM system.columns WHERE database = {database:String} AND table = {table:String} ORDER BY position";
 
     private final CatalogMetadataClient client;
 
@@ -49,44 +51,22 @@ final class CatalogMetadataReader {
     }
 
     boolean tableExists(ObjectPath table) {
+        return !client.queryColumn(FIND_TABLE, tableParameters(table)).isEmpty();
+    }
+
+    /** For a table that cannot be described. */
+    List<String> columnNames(ObjectPath table) {
+        return client.queryColumn(LIST_COLUMNS, tableParameters(table));
+    }
+
+    private static Map<String, Object> tableParameters(ObjectPath table) {
         Map<String, Object> parameters = new HashMap<>();
         parameters.put("database", table.getDatabaseName());
         parameters.put("table", table.getObjectName());
-        return !client.queryColumn(FIND_TABLE, parameters).isEmpty();
+        return parameters;
     }
 
-    /**
-     * A failure is passed on as is for a table {@code system.tables} lists. The listing decides, not the
-     * server's error: a user without a grant is answered "access denied" for a missing table too.
-     */
-    TableSchema describe(ObjectPath table) throws TableAbsentException {
-        try {
-            return client.describe(table.getDatabaseName(), table.getObjectName());
-        } catch (RuntimeException describeFailure) {
-            if (isListed(table, describeFailure)) {
-                throw describeFailure;
-            }
-            throw new TableAbsentException(describeFailure);
-        }
-    }
-
-    private boolean isListed(ObjectPath table, RuntimeException describeFailure) {
-        try {
-            return tableExists(table);
-        } catch (RuntimeException listingFailure) {
-            // A listing that fails too says nothing of the table, so the first failure stands.
-            describeFailure.addSuppressed(listingFailure);
-            return true;
-        }
-    }
-
-    /** {@code system.tables} does not list the table; the cause is the DESCRIBE that failed. */
-    static final class TableAbsentException extends Exception {
-
-        private static final long serialVersionUID = 1L;
-
-        private TableAbsentException(RuntimeException describeFailure) {
-            super(describeFailure);
-        }
+    TableSchema describe(ObjectPath table) {
+        return client.describe(table.getDatabaseName(), table.getObjectName());
     }
 }

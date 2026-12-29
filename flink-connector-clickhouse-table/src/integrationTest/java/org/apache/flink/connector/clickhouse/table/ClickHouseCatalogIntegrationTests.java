@@ -264,8 +264,13 @@ public class ClickHouseCatalogIntegrationTests {
 
         TableEnvironment env = environmentWithCatalog();
 
-        assertFailsWith(() -> env.executeSql("INSERT INTO " + inCatalog(table) + " VALUES (1)"),
-                "'status Enum8('new' = 1, 'done' = 2)'", table, "see issue #43", "CREATE TEMPORARY TABLE");
+        Assertions.assertEquals(List.of("id BIGINT NOT NULL", "status STRING"), columnsOf(env, inCatalog(table)));
+        String described = env.executeSql("DESCRIBE " + inCatalog(table)).getResolvedSchema().getColumnNames().toString();
+        Assertions.assertTrue(described.contains("comment"), described);
+        for (String insert : List.of(" VALUES (1, 'new')", " (id) VALUES (1)", " (id, status) VALUES (1, 'new')")) {
+            assertFailsWith(() -> env.executeSql("INSERT INTO " + inCatalog(table) + insert),
+                    "'status Enum8('new' = 1, 'done' = 2)'", table, "see issue #43", "CREATE TEMPORARY TABLE");
+        }
 
         env.executeSql(String.format(
                 "CREATE TEMPORARY TABLE enum_by_hand (id BIGINT NOT NULL) WITH ('connector' = 'clickhouse', "
@@ -343,6 +348,40 @@ public class ClickHouseCatalogIntegrationTests {
             Assertions.assertEquals("one", rows.get(0).getString("name"));
         } finally {
             ClickHouseServerForTests.executeSql("DROP USER IF EXISTS " + user);
+        }
+    }
+
+    /** With ch current, the planner first asks it for a table named like the other catalog, usable or not. */
+    @Test
+    void anUnusableTableNamedLikeAnotherCatalogDoesNotBreakItsQueries() throws Exception {
+        String table = "catalog_beside_unusable";
+        createTable(table, "id Int64, name String");
+        createTable("default_catalog", "id Int64, status Enum8('new' = 1)");
+        createTable("other-catalog", "id Int64");
+        // The server prints it as AggregateFunction(1, sumMap, ...), which client-v2 cannot parse.
+        createTable("third_catalog", "id Int64, m AggregateFunction(sumMap, Array(UInt8), Array(UInt64))");
+        try {
+            TableEnvironment env = environmentWithCatalog();
+            env.executeSql("CREATE CATALOG `other-catalog` WITH ('type' = 'generic_in_memory')");
+            env.executeSql("CREATE TEMPORARY VIEW src AS SELECT CAST(1 AS BIGINT) AS id, 'one' AS name");
+            env.executeSql("CREATE TEMPORARY VIEW `other-catalog`.`default`.src AS SELECT CAST(2 AS BIGINT) AS id, 'two' AS name");
+            env.executeSql("CREATE CATALOG third_catalog WITH ('type' = 'generic_in_memory')");
+            env.executeSql("CREATE TEMPORARY VIEW third_catalog.`default`.src AS SELECT CAST(3 AS BIGINT) AS id, 'three' AS name");
+            env.useCatalog("ch");
+
+            env.executeSql("INSERT INTO " + table + " SELECT id, name FROM default_catalog.default_database.src").await();
+            env.executeSql("INSERT INTO " + table + " SELECT id, name FROM `other-catalog`.`default`.src").await();
+            env.executeSql("INSERT INTO " + table + " SELECT id, name FROM third_catalog.`default`.src").await();
+            assertFailsWith(() -> env.executeSql("INSERT INTO third_catalog (id) VALUES (1)"),
+                    "Could not read the schema of ClickHouse table", "third_catalog", "Failed to parse column `m`");
+
+            Assertions.assertEquals(List.of("one", "two", "three"), readBack("id, name", table, 3).stream()
+                    .map(row -> row.getString("name")).collect(Collectors.toList()));
+        } finally {
+            for (String unusable : List.of("default_catalog", "other-catalog", "third_catalog")) {
+                ClickHouseServerForTests.executeSql(String.format(
+                        "DROP TABLE IF EXISTS `%s`.`%s`", ClickHouseServerForTests.getDatabase(), unusable));
+            }
         }
     }
 
@@ -523,8 +562,10 @@ public class ClickHouseCatalogIntegrationTests {
 
         Assertions.assertTrue(Arrays.asList(
                 env.listTables("ch", ClickHouseServerForTests.getDatabase())).contains("catalog-dashed"));
-        assertFailsWith(() -> env.executeSql("INSERT INTO " + inCatalog("`catalog-dashed`") + " VALUES (1)"),
-                "catalog-dashed", "needs quoting");
+        for (String insert : List.of(" VALUES (1)", " (id) VALUES (1)")) {
+            assertFailsWith(() -> env.executeSql("INSERT INTO " + inCatalog("`catalog-dashed`") + insert),
+                    "catalog-dashed", "needs quoting");
+        }
     }
 
     /** A database name travels as a bound parameter or a request setting, never spliced into SQL. */

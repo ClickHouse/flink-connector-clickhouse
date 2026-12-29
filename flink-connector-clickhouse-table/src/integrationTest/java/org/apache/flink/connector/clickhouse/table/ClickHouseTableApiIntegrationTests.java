@@ -269,6 +269,24 @@ public class ClickHouseTableApiIntegrationTests {
         roundTripAtBounds("table_api_conversions", "ch_conversions", columns);
     }
 
+    /** Flink cuts '123456.78' to VARCHAR(5) before the sink, which would store 12345. */
+    @Test
+    void aNumberDeclaredAsBoundedTextIsRejectedAtPlanning() throws Exception {
+        String table = "table_api_bounded_number";
+        createTable(table, "id Int64, amount Decimal(18, 2)");
+        for (String bounded : new String[] {"VARCHAR(5)", "CHAR(8)"}) {
+            TableEnvironment env = tableEnvironment();
+            env.executeSql(sinkDdl("ch_bounded", table, "id BIGINT NOT NULL, amount " + bounded + " NOT NULL"));
+            env.executeSql("CREATE TEMPORARY VIEW src AS SELECT CAST(1 AS BIGINT) AS id, CAST('123456.78' AS STRING) AS s");
+
+            Exception e = Assertions.assertThrows(Exception.class,
+                    () -> env.executeSql("INSERT INTO ch_bounded SELECT id, s FROM src").await());
+            Assertions.assertTrue(ExceptionUtils.findThrowableWithMessage(e, "declare it STRING").isPresent(),
+                    ExceptionUtils.stringifyException(e));
+        }
+        Assertions.assertEquals(0, readBack("id", table, "id", 0).size());
+    }
+
     /** Writes each column's two values through the sink and asserts the server prints them back as given. */
     private static void roundTripAtBounds(String table, String flinkTable, String[][] columns) throws Exception {
         StringBuilder clickHouseColumns = new StringBuilder("id Int64");

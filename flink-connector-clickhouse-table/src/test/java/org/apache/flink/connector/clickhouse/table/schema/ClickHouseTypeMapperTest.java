@@ -35,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.math.BigDecimal;
@@ -102,9 +103,11 @@ class ClickHouseTypeMapperTest {
         "FLOAT            | Float32 Float64                         |                                                     | ",
         // DOUBLE into Float32 would round, so it is rejected outright
         "DOUBLE           | Float64                                 |                                                     | ",
-        // FixedString(m) is checked whatever the CHAR/VARCHAR length: Flink does not enforce declared lengths by default
-        // a number as text is parsed exactly; Int8..Int64 have an exact Flink type and stay rejected
-        "CHAR(4)          | String JSON                             |                                                     | FixedString(4) FixedString(16) UUID Int128 Int256 UInt8 UInt16 UInt32 UInt64 UInt128 UInt256 Decimal(10,2) Decimal(18,4)",
+        // FixedString(m) is checked whatever the CHAR/VARCHAR length: a value that needed no cast may exceed it
+        // a number as STRING is parsed exactly; Int8..Int64 have an exact Flink type and stay rejected, and so does
+        // any number as CHAR(n)/VARCHAR(n), whose text Flink cuts or pads
+        "CHAR(4)          | String JSON                             |                                                     | FixedString(4) FixedString(16) UUID",
+        "VARCHAR(80)      | String JSON                             |                                                     | FixedString(4) FixedString(16) UUID",
         "STRING           | String JSON                             |                                                     | FixedString(4) FixedString(16) UUID Int128 Int256 UInt8 UInt16 UInt32 UInt64 UInt128 UInt256 Decimal(10,2) Decimal(18,4)",
         "DATE             |                                         |                                                     | Date Date32",
         "TIMESTAMP(0)     |                                         |                                                     | DateTime DateTime64(3) DateTime64(9)",
@@ -215,6 +218,7 @@ class ClickHouseTypeMapperTest {
             case "DOUBLE":        return 7.5d;
             case "DATE":          return day(2020, 1, 1);
             case "CHAR(4)":
+            case "VARCHAR(80)":
             case "STRING":        return str(target.equals("UUID") ? SOME_UUID.toString()
                     : target.contains("Int") ? "7" : target.startsWith("Decimal") ? "7.25" : "abcd");
             default:              return ts(2020, 1, 1, 0, 0, 0);   // TIMESTAMP(p), TIMESTAMP_LTZ(p)
@@ -235,7 +239,7 @@ class ClickHouseTypeMapperTest {
             case "Float32": return 7.5f;
             case "Float64": return 7.5d;
             case "Decimal(10,2)": case "Decimal(18,4)":
-                            if (flinkType.equals("STRING") || flinkType.equals("CHAR(4)")) {
+                            if (flinkType.equals("STRING")) {
                                 return new BigDecimal(target.equals("Decimal(10,2)") ? "7.25" : "7.2500");
                             }
                             return new BigDecimal(flinkType.equals("DECIMAL(10,2)") ? "7.25" : "7");
@@ -282,7 +286,7 @@ class ClickHouseTypeMapperTest {
                         out(decimal("-1"), "unsigned type UInt8", decimal("256"), "UInt8 range 0..255")),
                 // three characters but six UTF-8 bytes: the limit is bytes
                 probe("STRING", "FixedString(4)", in(str("abcd"), "abcd", str("ab"), "ab"), out(str("ééé"), "FixedString(4)")),
-                // a CHAR(4) value may still exceed four characters: Flink does not enforce declared lengths by default
+                // a CHAR(4) value may still exceed four characters if no cast made it
                 probe("CHAR(4)", "FixedString(16)", in(str("abcd"), "abcd"), out(str("abcdefghijklmnopq"), "FixedString(16)")),
                 // UUID.fromString would zero-expand 1-1-1-1-1 silently; only canonical text passes, in either case
                 probe("STRING", "UUID", in(str(SOME_UUID.toString()), SOME_UUID, str(SOME_UUID.toString().toUpperCase()), SOME_UUID),
@@ -400,6 +404,22 @@ class ClickHouseTypeMapperTest {
                         col("Enum8('new' = 1, 'done' = 2)"), LENIENT, "c"));
         assertEquals(TypeMappingException.Kind.TARGET_UNSUPPORTED, e.getKind());
         assertTrue(e.getMessage().contains("issue #43"), e.getMessage());
+    }
+
+    /** Flink cuts text to VARCHAR(n) at any depth, so '123456.78' could be stored as 12345. */
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', value = {
+            "VARCHAR(5)                 | Decimal(18, 2)",
+            "CHAR(8)                    | UInt64",
+            "ARRAY<VARCHAR(5) NOT NULL> | Array(Decimal(18, 2))",
+            "MAP<VARCHAR(5), INT NOT NULL> | Map(UInt256, Int32)",
+            "MAP<STRING, CHAR(8) NOT NULL> | Map(String, UInt64)",
+            "MULTISET<VARCHAR(5)>       | Map(Decimal(18, 2), Int32)",
+            "ROW<a VARCHAR(5) NOT NULL> | Tuple(a Decimal(18, 2))"})
+    void aNumberAsBoundedTextIsRejectedAtEveryDepth(String flinkType, String target) {
+        TypeMappingException e = assertThrows(TypeMappingException.class,
+                () -> ClickHouseTypeMapper.converterFor(type(flinkType), col(target), LENIENT, "c"));
+        assertTrue(e.getMessage().contains("declare it STRING"), e.getMessage());
     }
 
     @Test

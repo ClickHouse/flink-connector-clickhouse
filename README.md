@@ -233,7 +233,7 @@ planning naming the column and both types.
 | `DECIMAL(p, s)` | a `Decimal(p', s')` it fits; with `s = 0` also any `Int8..Int256` / `UInt8..UInt256` whose digits cover `p` | boundary precisions (`DECIMAL(19, 0)` → `Int64`, `DECIMAL(20, 0)` → `UInt64`) and unsigned targets are range-checked per record |
 | `FLOAT` | `Float32`, `Float64` | |
 | `DOUBLE` | `Float64` | `Float32` would round — `CAST` to `FLOAT` to round explicitly |
-| `CHAR` / `VARCHAR` / `STRING` | `String`, `FixedString(n)`, `UUID`, `JSON`; `Decimal(p, s)`, `Int128`, `Int256`, `UInt8..UInt256` | a number is stored exactly or fails the job, see [Exact numbers](#exact-numbers); `FixedString` length checked in UTF-8 bytes per record, whatever the declared Flink length (Flink does not enforce it by default); `UUID` text checked per record |
+| `CHAR(n)` / `VARCHAR(n)` / `STRING` | `String`, `FixedString(n)`, `UUID`, `JSON`; `STRING` only: `Decimal(p, s)`, `Int128`, `Int256`, `UInt8..UInt256` | a number is stored exactly or fails the job, see [Exact numbers](#exact-numbers); `FixedString` length checked in UTF-8 bytes per record, whatever the declared Flink length (by default Flink enforces that only when it casts a value); `UUID` text checked per record |
 | `DATE` | `Date`, `Date32` | range-checked per record: `Date` 1970-01-01..2149-06-06, `Date32` 1900-01-01..2299-12-31 |
 | `TIMESTAMP(p)` / `TIMESTAMP_LTZ(p)` | `DateTime` (`p = 0`), `DateTime64(s >= p)` | range-checked per record: `DateTime` 1970-01-01..2106-02-07, `DateTime64` 1900-01-01..2299-12-31 (2262-04-11 at scale 9). Flink's default `TIMESTAMP` is precision 6 — declare `TIMESTAMP(3)` for `DateTime64(3)`. `TIMESTAMP` is a wall clock in `sink.timezone`; `TIMESTAMP_LTZ` an instant |
 | `ARRAY<t>` | `Array(T)` | nullable elements need `Array(Nullable(T))` |
@@ -265,7 +265,8 @@ INSERT INTO ch_orders SELECT id, CAST(amount AS STRING) FROM src;
 
 The sink parses the text and fails the job, naming the column and value, if it does not fit the
 ClickHouse column as it is. ClickHouse still receives a number. Flink never casts a number to `STRING`
-by itself, so a forgotten `CAST` fails at planning. Cast the original value: in
+by itself, so a forgotten `CAST` fails at planning. A `CHAR(n)` or `VARCHAR(n)` column is rejected at planning,
+as a cast to such a type cuts or pads the text. Cast the original value: in
 `CAST(CAST(amount AS DECIMAL(10, 2)) AS STRING)` the inner cast has already lost the digits.
 
 Notes for SQL users:
@@ -360,8 +361,10 @@ What the catalog does not do:
   fails at planning.
 - **A table with a column the sink cannot write is not usable through it** — `Enum`, `IPv4/6`,
   `Variant`, `Time`, a top-level `Nullable(Tuple(...))` and the rest of "Unsupported" above.
-  The statement fails naming the column; declare that table with `CREATE TEMPORARY TABLE` and
-  leave the column out.
+  An `INSERT` fails naming the column; declare that table with `CREATE TEMPORARY TABLE` and
+  leave the column out. `DESCRIBE` shows such a column as `STRING`, with the reason as its comment.
+  A table whose schema the ClickHouse client cannot read, such as one with an `AggregateFunction(sumMap, ...)`
+  column, cannot be written either way.
 - **`MATERIALIZED`, `ALIAS` and `EPHEMERAL` columns are left out** of the schema, as no insert can
   carry them. Every other column is in it, so a non-`Nullable` column must be given a value even
   when it has a `DEFAULT` — to leave it to the server, declare the table by hand without it.

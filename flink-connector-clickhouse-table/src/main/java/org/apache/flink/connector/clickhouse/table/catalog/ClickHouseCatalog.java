@@ -3,6 +3,7 @@ package org.apache.flink.connector.clickhouse.table.catalog;
 import com.clickhouse.client.api.metadata.TableSchema;
 
 import org.apache.flink.connector.clickhouse.table.schema.CatalogSchemaDeriver;
+import org.apache.flink.connector.clickhouse.table.schema.DerivedSchema;
 import org.apache.flink.connector.clickhouse.table.schema.SchemaResolverOptions;
 import org.apache.flink.table.api.ValidationException;
 import org.apache.flink.table.catalog.AbstractCatalog;
@@ -11,7 +12,9 @@ import org.apache.flink.table.catalog.CatalogDatabase;
 import org.apache.flink.table.catalog.CatalogFunction;
 import org.apache.flink.table.catalog.CatalogPartition;
 import org.apache.flink.table.catalog.CatalogPartitionSpec;
+import org.apache.flink.table.catalog.Column;
 import org.apache.flink.table.catalog.ObjectPath;
+import org.apache.flink.table.catalog.ResolvedSchema;
 import org.apache.flink.table.catalog.exceptions.CatalogException;
 import org.apache.flink.table.catalog.exceptions.DatabaseNotExistException;
 import org.apache.flink.table.catalog.exceptions.FunctionNotExistException;
@@ -23,12 +26,15 @@ import org.apache.flink.table.catalog.stats.CatalogTableStatistics;
 import org.apache.flink.table.expressions.Expression;
 import org.apache.flink.table.factories.DynamicTableSinkFactory;
 import org.apache.flink.table.factories.Factory;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 import static org.apache.flink.connector.clickhouse.table.ClickHouseConnectorOptions.DATABASE;
 import static org.apache.flink.connector.clickhouse.table.ClickHouseConnectorOptions.TABLE;
@@ -42,6 +48,8 @@ import static org.apache.flink.connector.clickhouse.table.catalog.ClickHouseCata
  * <p>Nothing is cached: every call reads ClickHouse, so a change made there shows at once.
  */
 public class ClickHouseCatalog extends AbstractCatalog {
+
+    private static final Logger LOG = LoggerFactory.getLogger(ClickHouseCatalog.class);
 
     /** Every option of a table but its {@code database} and {@code table}. */
     private final Map<String, String> tableOptions;
@@ -121,34 +129,63 @@ public class ClickHouseCatalog extends AbstractCatalog {
         return metadata.tableExists(tablePath);
     }
 
+    /**
+     * A table the sink cannot write is returned too, and refused by {@link ClickHouseCatalogSinkFactory}: while
+     * this catalog is current, the planner looks up the name of any other catalog as a table here first.
+     */
     @Override
     public CatalogBaseTable getTable(ObjectPath tablePath) throws TableNotExistException, CatalogException {
-        checkAddressable(tablePath);
+        if (!SchemaResolverOptions.isUnquotedName(tablePath.getObjectName())) {
+            // Not described: the name would be spliced into the DESCRIBE unquoted and could read another table.
+            if (!tableExists(tablePath)) {
+                throw new TableNotExistException(getName(), tablePath);
+            }
+            return undescribedTable(tablePath, String.format(
+                    "ClickHouse table %s cannot be used through the connector: its name needs quoting "
+                    + "in SQL, and the ClickHouse client concatenates table names unquoted — only "
+                    + "names matching [a-zA-Z_][a-zA-Z0-9_]* work.", tablePath.getFullName()), null);
+        }
         TableSchema clickHouseSchema;
         try {
             clickHouseSchema = metadata.describe(tablePath);
-        } catch (CatalogMetadataReader.TableAbsentException e) {
-            throw new TableNotExistException(getName(), tablePath, e.getCause());
+        } catch (RuntimeException describeFailure) {
+            if (!isListed(tablePath, describeFailure)) {
+                throw new TableNotExistException(getName(), tablePath, describeFailure);
+            }
+            LOG.warn("Table {} could not be described, so it is exposed without its column types: {}",
+                    tablePath.getFullName(), describeFailure.getMessage());
+            return undescribedTable(tablePath, describeFailure.getMessage(), describeFailure);
         }
+        DerivedSchema derived = CatalogSchemaDeriver.derive(clickHouseSchema, tablePath.getFullName(), exactNumbers);
+        return new ClickHouseCatalogTable(derived.schema, optionsOf(tablePath),
+                derived.unwritableReason().orElse(null), null);
+    }
+
+    /**
+     * The listing decides, not the server's error: a user without a grant is answered "access denied" for a
+     * missing table too. A listing that fails as well says nothing of the table, so the first failure stands.
+     */
+    private boolean isListed(ObjectPath tablePath, RuntimeException describeFailure) {
+        try {
+            return tableExists(tablePath);
+        } catch (RuntimeException listingFailure) {
+            describeFailure.addSuppressed(listingFailure);
+            throw describeFailure;
+        }
+    }
+
+    private CatalogBaseTable undescribedTable(ObjectPath tablePath, String reason, Throwable cause) {
+        List<Column> columns = metadata.columnNames(tablePath).stream()
+                .map(name -> CatalogSchemaDeriver.placeholder(name, reason))
+                .collect(Collectors.toList());
+        return new ClickHouseCatalogTable(ResolvedSchema.of(columns), optionsOf(tablePath), reason, cause);
+    }
+
+    private Map<String, String> optionsOf(ObjectPath tablePath) {
         Map<String, String> options = new HashMap<>(tableOptions);
         options.put(DATABASE.key(), tablePath.getDatabaseName());
         options.put(TABLE.key(), tablePath.getObjectName());
-        return new ClickHouseCatalogTable(
-                CatalogSchemaDeriver.derive(clickHouseSchema, tablePath.getFullName(), exactNumbers), options);
-    }
-
-    /** A name needing quotes would be spliced into the DESCRIBE unquoted and could read another table. */
-    private void checkAddressable(ObjectPath tablePath) throws TableNotExistException {
-        if (SchemaResolverOptions.isUnquotedName(tablePath.getObjectName())) {
-            return;
-        }
-        if (!tableExists(tablePath)) {
-            throw new TableNotExistException(getName(), tablePath);
-        }
-        throw new ValidationException(String.format(
-                "ClickHouse table %s cannot be used through the connector: its name needs quoting "
-                + "in SQL, and the ClickHouse client concatenates table names unquoted — only "
-                + "names matching [a-zA-Z_][a-zA-Z0-9_]* work.", tablePath.getFullName()));
+        return options;
     }
 
     /** The planner builds the sinks of this catalog's tables through it, so their errors can name the catalog. */

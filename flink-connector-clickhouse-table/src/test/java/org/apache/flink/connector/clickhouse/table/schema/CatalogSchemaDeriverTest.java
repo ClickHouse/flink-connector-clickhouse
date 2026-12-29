@@ -5,7 +5,6 @@ import com.clickhouse.data.ClickHouseColumn;
 import com.clickhouse.data.ClickHouseDataType;
 
 import org.apache.flink.table.api.DataTypes;
-import org.apache.flink.table.api.ValidationException;
 import org.apache.flink.table.catalog.Column;
 import org.apache.flink.table.catalog.ResolvedSchema;
 import org.apache.flink.table.types.logical.LogicalType;
@@ -20,12 +19,12 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Pins the ClickHouse to Flink mapping of the catalog, and that the sink accepts every schema it derives. */
@@ -42,7 +41,7 @@ class CatalogSchemaDeriverTest {
     }
 
     private static LogicalType derived(String clickHouseType, boolean exactNumbers) {
-        return CatalogSchemaDeriver.derive(clickHouseSchema(clickHouseType), TABLE, exactNumbers)
+        return CatalogSchemaDeriver.derive(clickHouseSchema(clickHouseType), TABLE, exactNumbers).schema
                 .getColumnDataTypes().get(0).getLogicalType();
     }
 
@@ -206,7 +205,7 @@ class CatalogSchemaDeriverTest {
     void everyDerivedSchemaPassesTheSinksOwnResolution(String clickHouseType) {
         TableSchema clickHouseSchema = clickHouseSchema(clickHouseType);
         for (boolean exactNumbers : new boolean[] {false, true}) {
-            ResolvedSchema flinkSchema = CatalogSchemaDeriver.derive(clickHouseSchema, TABLE, exactNumbers);
+            ResolvedSchema flinkSchema = CatalogSchemaDeriver.derive(clickHouseSchema, TABLE, exactNumbers).schema;
 
             List<ResolvedColumnMapping> mappings = SchemaResolver.resolve(flinkSchema, clickHouseSchema,
                     new SchemaResolverOptions("analytics", "events", ZoneOffset.UTC, false, exactNumbers));
@@ -229,6 +228,7 @@ class CatalogSchemaDeriverTest {
             {"Array(Enum8('a' = 1))",                     "see issue #43"},
             {"Map(UInt64, String)",                       "Map keys of type UInt64"},
             {"Map(UUID, String)",                         "cannot be restored from a string"},
+            {"Tuple(` ` Int32)",                          "non-whitespace character"},
             {"Array(SimpleAggregateFunction(sum, Int64))", "only supported as a top-level column"},
     };
 
@@ -238,23 +238,47 @@ class CatalogSchemaDeriverTest {
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("unwritable")
-    void aColumnTheSinkCannotWriteFailsTheTableNamingIt(String clickHouseType, String reason) {
-        ValidationException e = assertThrows(ValidationException.class,
-                () -> CatalogSchemaDeriver.derive(clickHouseSchema("Int64", clickHouseType), TABLE, false));
-        assertTrue(e.getMessage().contains("'c1 " + clickHouseType + "'"), e.getMessage());
-        assertTrue(e.getMessage().contains(TABLE), e.getMessage());
-        assertTrue(e.getMessage().contains(reason), e.getMessage());
-        assertTrue(e.getMessage().contains("CREATE TEMPORARY TABLE"), e.getMessage());
+    void aColumnTheSinkCannotWriteMakesTheTableUnwritableNamingIt(String clickHouseType, String reason) {
+        DerivedSchema derived = CatalogSchemaDeriver.derive(clickHouseSchema("Int64", clickHouseType), TABLE, false);
+
+        assertUnwritable(derived, "'c1 " + clickHouseType + "'", TABLE, reason, "CREATE TEMPORARY TABLE");
+        assertPlaceholder(derived.schema.getColumns().get(1), "c1", reason);
+        assertEquals(flink("BIGINT NOT NULL"), derived.schema.getColumnDataTypes().get(0).getLogicalType());
+    }
+
+    private static void assertUnwritable(DerivedSchema derived, String... needles) {
+        String reason = derived.unwritableReason().orElseThrow();
+        for (String needle : needles) {
+            assertTrue(reason.contains(needle), reason);
+        }
+    }
+
+    /** Nullable whatever the column is: Flink refuses an INSERT omitting a NOT NULL column before the sink can explain. */
+    private static void assertPlaceholder(Column column, String name, String reason) {
+        assertEquals(name, column.getName());
+        assertEquals(flink("STRING"), column.getDataType().getLogicalType());
+        assertTrue(column.getComment().orElseThrow().contains(reason), column.toString());
+    }
+
+    @Test
+    void theFirstUnwritableColumnIsTheReasonAndEachIsMarked() {
+        DerivedSchema derived = CatalogSchemaDeriver.derive(clickHouseSchema("Time", "IPv4"), TABLE, false);
+
+        assertUnwritable(derived, "'c0 Time'");
+        assertPlaceholder(derived.schema.getColumns().get(0), "c0", "see issue #91");
+        assertPlaceholder(derived.schema.getColumns().get(1), "c1", "no write path");
+    }
+
+    @Test
+    void aWritableTableHasNoUnwritableReason() {
+        assertEquals(Optional.empty(), CatalogSchemaDeriver.derive(clickHouseSchema("Int64"), TABLE, false).unwritableReason());
     }
 
     /** Apart from {@link #UNWRITABLE}, as client-v2 drops the last parenthesis of this type's name. */
     @Test
-    void aTopLevelNullableTupleFailsTheTableNamingIt() {
-        ValidationException e = assertThrows(ValidationException.class,
-                () -> CatalogSchemaDeriver.derive(clickHouseSchema("Int64", "Nullable(Tuple(a Int32))"), TABLE, false));
-        assertTrue(e.getMessage().contains("'c1 Nullable(Tuple(a Int32)"), e.getMessage());
-        assertTrue(e.getMessage().contains(TABLE), e.getMessage());
-        assertTrue(e.getMessage().contains("a top-level Nullable(Tuple(...)) has no write path"), e.getMessage());
+    void aTopLevelNullableTupleMakesTheTableUnwritableNamingIt() {
+        assertUnwritable(CatalogSchemaDeriver.derive(clickHouseSchema("Int64", "Nullable(Tuple(a Int32))"), TABLE, false),
+                "'c1 Nullable(Tuple(a Int32)", TABLE, "a top-level Nullable(Tuple(...)) has no write path");
     }
 
     /** A typed path is a nested column to client-v2, yet the JSON column is written as one string. */
@@ -266,7 +290,7 @@ class CatalogSchemaDeriverTest {
             "Array(JSON(ip IPv4))"})
     void aJsonColumnDerivesWhateverItsTypedPathsAre(String clickHouseType) {
         TableSchema clickHouseSchema = clickHouseSchema(clickHouseType);
-        ResolvedSchema flinkSchema = CatalogSchemaDeriver.derive(clickHouseSchema, TABLE, false);
+        ResolvedSchema flinkSchema = CatalogSchemaDeriver.derive(clickHouseSchema, TABLE, false).schema;
 
         List<ResolvedColumnMapping> mappings = SchemaResolver.resolve(flinkSchema, clickHouseSchema,
                 new SchemaResolverOptions("analytics", "events", ZoneOffset.UTC, false));
@@ -284,7 +308,7 @@ class CatalogSchemaDeriverTest {
         setDefault(schema, "alias", ClickHouseColumn.DefaultValue.ALIAS);
         setDefault(schema, "ephemeral", ClickHouseColumn.DefaultValue.EPHEMERAL);
 
-        assertEquals(List.of("id", "with_default"), CatalogSchemaDeriver.derive(schema, TABLE, false).getColumnNames());
+        assertEquals(List.of("id", "with_default"), CatalogSchemaDeriver.derive(schema, TABLE, false).schema.getColumnNames());
     }
 
     private static void setDefault(TableSchema schema, String column, ClickHouseColumn.DefaultValue kind) {
@@ -298,7 +322,7 @@ class CatalogSchemaDeriverTest {
         TableSchema schema = clickHouseSchema("Int64", "Enum8('a' = 1)");
         setDefault(schema, "c1", ClickHouseColumn.DefaultValue.MATERIALIZED);
 
-        assertEquals(List.of("c0"), CatalogSchemaDeriver.derive(schema, TABLE, false).getColumnNames());
+        assertEquals(List.of("c0"), CatalogSchemaDeriver.derive(schema, TABLE, false).schema.getColumnNames());
     }
 
     /** With the default {@code flatten_nested = 1} a Nested column arrives as dotted Array columns. */
@@ -309,23 +333,20 @@ class CatalogSchemaDeriverTest {
                 ClickHouseColumn.of("n.a", "Array(Int32)"),
                 ClickHouseColumn.of("n.b", "Array(String)")));
 
-        ResolvedSchema derived = CatalogSchemaDeriver.derive(schema, TABLE, false);
+        ResolvedSchema derived = CatalogSchemaDeriver.derive(schema, TABLE, false).schema;
 
         assertEquals(List.of("id", "n.a", "n.b"), derived.getColumnNames());
         assertEquals(flink("ARRAY<INT NOT NULL> NOT NULL"), derived.getColumnDataTypes().get(1).getLogicalType());
     }
 
     @Test
-    void aColumnNamedLikeTheReservedPayloadKeyFailsTheTable() {
+    void aColumnNamedLikeTheReservedPayloadKeyMakesTheTableUnwritable() {
         TableSchema schema = new TableSchema(List.of(
                 ClickHouseColumn.of("id", "Int64"),
                 ClickHouseColumn.of("__clickhouse_raw__", "String")));
 
-        ValidationException e = assertThrows(ValidationException.class, () -> CatalogSchemaDeriver.derive(schema, TABLE, false));
-        assertTrue(e.getMessage().contains("'__clickhouse_raw__'"), e.getMessage());
-        assertTrue(e.getMessage().contains(TABLE), e.getMessage());
-        assertTrue(e.getMessage().contains("reserved payload key"), e.getMessage());
-        assertTrue(e.getMessage().contains("CREATE TEMPORARY TABLE"), e.getMessage());
+        assertUnwritable(CatalogSchemaDeriver.derive(schema, TABLE, false),
+                "'__clickhouse_raw__ String'", TABLE, "reserved payload key", "CREATE TEMPORARY TABLE");
 
         // The way out the message names: the sink resolves the table declared without the column.
         ResolvedSchema byHand = ResolvedSchema.of(Column.physical("id", DataTypes.BIGINT().notNull()));

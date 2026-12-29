@@ -20,6 +20,7 @@ import org.apache.flink.table.types.logical.MapType;
 import org.apache.flink.table.types.logical.MultisetType;
 import org.apache.flink.table.types.logical.RowType;
 import org.apache.flink.table.types.logical.TimestampType;
+import org.apache.flink.table.types.logical.VarCharType;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -55,7 +56,8 @@ import static com.clickhouse.utils.writer.DataWriter.unwrapSimpleAggregateFuncti
  * text — is checked per record naming the column (the client's writer would fail without it or, for
  * UInt64 inside composites, wrap the value silently). Under {@code sink.strict-numeric-mapping} the
  * numeric pairs, which have a wider column to switch to, are rejected at planning instead. A number
- * carried as text is parsed exactly: Flink never casts to STRING implicitly, so nothing was lost before.
+ * carried as text is parsed exactly: Flink never casts to STRING implicitly, so nothing was lost before. Only
+ * {@code STRING} carries one, as Flink cuts or pads text to the length of a {@code CHAR(n)}/{@code VARCHAR(n)}.
  *
  * <p>{@code build*Converter} methods run once per column at planning time; {@code toPayload*}
  * methods run per record on the TaskManager. Wrapper shedding is shared with the write path
@@ -516,6 +518,7 @@ public final class ClickHouseTypeMapper {
             case Decimal64:
             case Decimal128:
             case Decimal256:
+                checkUnboundedText(flinkType);
                 return buildTextDecimalConverter(target.getPrecision(), target.getScale(), columnPathText);
             // Not Int8..Int64: Flink has their exact types and casts nothing wider to them implicitly.
             case Int128:
@@ -526,11 +529,24 @@ public final class ClickHouseTypeMapper {
             case UInt64:
             case UInt128:
             case UInt256:
+                checkUnboundedText(flinkType);
                 return buildTextIntegerConverter(target.getDataType(), columnPathText);
             default:
-                throw noConversion(flinkType, "String, FixedString(n), UUID, JSON, Decimal(p,s), "
-                        + "Int128, Int256, UInt8..UInt256");
+                throw noConversion(flinkType, "String, FixedString(n), UUID, JSON"
+                        + (isUnboundedText(flinkType) ? ", Decimal(p,s), Int128, Int256, UInt8..UInt256" : ""));
         }
+    }
+
+    /** Cut to its declared length, '123456.78' would arrive here as another valid number. */
+    private static void checkUnboundedText(LogicalType flinkType) {
+        if (!isUnboundedText(flinkType)) {
+            throw TypeMappingException.mismatch("Flink cuts or pads text to the declared length before the sink "
+                    + "sees it, which can change a number; declare it STRING");
+        }
+    }
+
+    private static boolean isUnboundedText(LogicalType flinkType) {
+        return flinkType instanceof VarCharType && ((VarCharType) flinkType).getLength() == VarCharType.MAX_LENGTH;
     }
 
     /** Text into Decimal(p, s): the value must fit as it is; only trailing zeros may exceed the scale. */
@@ -585,7 +601,7 @@ public final class ClickHouseTypeMapper {
         return number.signum() == 0 ? 0 : (long) number.precision() - number.scale();
     }
 
-    /** Checked whatever the CHAR/VARCHAR length: Flink does not enforce declared lengths by default, and the client's own check throws without the column name. */
+    /** Checked whatever the CHAR/VARCHAR length: a value that needed no cast may exceed its declared length, and the client's own check throws without the column name. */
     private static ValueConverter buildFixedStringConverter(int maxBytes, String columnPathText) {
         return value -> {
             String text = value.toString();

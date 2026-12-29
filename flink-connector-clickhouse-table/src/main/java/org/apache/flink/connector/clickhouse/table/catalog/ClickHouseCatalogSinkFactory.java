@@ -3,6 +3,7 @@ package org.apache.flink.connector.clickhouse.table.catalog;
 import org.apache.flink.configuration.ConfigOption;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.table.api.ValidationException;
+import org.apache.flink.table.catalog.CatalogTable;
 import org.apache.flink.table.connector.sink.DynamicTableSink;
 import org.apache.flink.table.factories.DynamicTableSinkFactory;
 
@@ -15,7 +16,8 @@ import static org.apache.flink.connector.clickhouse.table.catalog.ClickHouseCata
 
 /**
  * The connector's sink factory as {@link ClickHouseCatalog} hands it to the planner: the same sink,
- * with a strict numeric mapping rejection naming what the user of a derived schema can change.
+ * refusing a table it cannot write, and with a strict numeric mapping rejection naming what the user of a
+ * derived schema can change.
  */
 final class ClickHouseCatalogSinkFactory implements DynamicTableSinkFactory {
 
@@ -47,6 +49,10 @@ final class ClickHouseCatalogSinkFactory implements DynamicTableSinkFactory {
 
     @Override
     public DynamicTableSink createDynamicTableSink(Context context) {
+        CatalogTable table = context.getCatalogTable().getOrigin();
+        if (table instanceof ClickHouseCatalogTable) {
+            ((ClickHouseCatalogTable) table).checkWritable();
+        }
         try {
             return sinkFactory.createDynamicTableSink(context);
         } catch (ValidationException e) {

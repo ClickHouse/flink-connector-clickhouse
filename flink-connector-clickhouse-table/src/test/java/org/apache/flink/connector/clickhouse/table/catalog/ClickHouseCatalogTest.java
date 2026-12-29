@@ -36,7 +36,9 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -205,15 +207,19 @@ class ClickHouseCatalogTest {
         assertSame(clickHouse.describeFailure, e.getCause());
     }
 
-    /** The failure of a table that system.tables lists must stay visible. */
+    /** Thrown from getTable, it would fail statements that never use the table; the INSERT that does shows it. */
     @Test
-    void theDescribeFailureOfAListedTableIsPassedOn() {
+    void theDescribeFailureOfAListedTableIsShownByTheSink() throws Exception {
         FakeClickHouse clickHouse = clickHouse();
-        clickHouse.describeFailure = describeFailure(241, "Memory limit exceeded");
+        clickHouse.describeFailure = new ValidationException("Unknown aggregate function: 1");
+        ClickHouseCatalog catalog = catalog(clickHouse);
 
-        ValidationException e = assertThrows(ValidationException.class, () -> catalog(clickHouse).getTable(EVENTS));
-        assertSame(clickHouse.describeFailure, e);
-        assertEquals(1, clickHouse.queries);
+        assertEquals(List.of("id", "name", "tags"), columnNames(catalog.getTable(EVENTS)));
+        assertInsertRefused(catalog, EVENTS, "Unknown aggregate function: 1");
+        // The column client-v2 failed on is named only in the causes.
+        CatalogTable table = (CatalogTable) catalog.getTable(EVENTS);
+        assertSame(clickHouse.describeFailure,
+                assertThrows(ValidationException.class, () -> createSink(catalog, EVENTS, table)).getCause());
     }
 
     /** An outage fails both reads, and must not turn the table into a missing one. */
@@ -230,7 +236,7 @@ class ClickHouseCatalogTest {
 
     /** The planner asks for names like default_catalog as tables, and a user granted single tables is denied those. */
     @Test
-    void aDeniedTableTheUserCannotSeeIsReportedAsMissing() {
+    void aDeniedTableTheUserCannotSeeIsReportedAsMissing() throws Exception {
         FakeClickHouse clickHouse = clickHouse();
         clickHouse.describeFailure = describeFailure(497, "Not enough privileges");
         ClickHouseCatalog catalog = catalog(clickHouse);
@@ -238,32 +244,50 @@ class ClickHouseCatalogTest {
         assertThrows(TableNotExistException.class,
                 () -> catalog.getTable(new ObjectPath("analytics", "default_catalog")));
         // system.tables lists events, so the table exists and the denial is the error to show.
-        assertSame(clickHouse.describeFailure,
-                assertThrows(ValidationException.class, () -> catalog.getTable(EVENTS)));
+        assertInsertRefused(catalog, EVENTS, clickHouse.describeFailure.getMessage());
     }
 
     /** client-v2 would splice the name unquoted into the DESCRIBE, where 'a.b' reads table b of database a. */
     @Test
-    void aTableNameNeedingQuotesIsRefusedWithoutBeingDescribed() {
+    void aTableNameNeedingQuotesIsRefusedAsASinkWithoutBeingDescribed() throws Exception {
         FakeClickHouse clickHouse = clickHouse();
         ClickHouseCatalog catalog = catalog(clickHouse);
+        ObjectPath dashed = new ObjectPath("analytics", "daily-rollup");
 
-        ValidationException e = assertThrows(ValidationException.class,
-                () -> catalog.getTable(new ObjectPath("analytics", "daily-rollup")));
-        assertTrue(e.getMessage().contains("analytics.daily-rollup"), e.getMessage());
-        assertTrue(e.getMessage().contains("needs quoting"), e.getMessage());
+        assertEquals(List.of("id"), columnNames(catalog.getTable(dashed)));
+        assertInsertRefused(catalog, dashed, "analytics.daily-rollup", "needs quoting");
         assertThrows(TableNotExistException.class, () -> catalog.getTable(new ObjectPath("analytics", "no-such")));
         assertEquals(List.of(), clickHouse.described);
     }
 
     @Test
-    void aColumnTheSinkCannotWriteFailsGetTableNamingIt() {
+    void aColumnTheSinkCannotWriteFailsTheSinkAndNotGetTable() throws Exception {
         FakeClickHouse clickHouse = clickHouse();
         clickHouse.table("analytics", "events", "id Int64, status Enum8('new' = 1, 'done' = 2)");
 
-        ValidationException e = assertThrows(ValidationException.class, () -> catalog(clickHouse).getTable(EVENTS));
-        assertTrue(e.getMessage().contains("'status Enum8('new' = 1, 'done' = 2)'"), e.getMessage());
-        assertTrue(e.getMessage().contains("analytics.events"), e.getMessage());
+        ClickHouseCatalog catalog = catalog(clickHouse);
+
+        Schema schema = catalog.getTable(EVENTS).getUnresolvedSchema();
+        assertEquals(List.of("id", "status"), columnNames(catalog.getTable(EVENTS)));
+        assertEquals(Optional.empty(), schema.getColumns().get(0).getComment());
+        assertTrue(schema.getColumns().get(1).getComment().orElseThrow().contains("see issue #43"), schema.toString());
+        assertInsertRefused(catalog, EVENTS, "'status Enum8('new' = 1, 'done' = 2)'", "analytics.events");
+    }
+
+    private static List<String> columnNames(CatalogBaseTable table) {
+        return table.getUnresolvedSchema().getColumns().stream()
+                .map(Schema.UnresolvedColumn::getName).collect(Collectors.toList());
+    }
+
+    /** Through copy(Map) too, as an OPTIONS hint must not make the table pass. */
+    private static void assertInsertRefused(ClickHouseCatalog catalog, ObjectPath path, String... needles) throws Exception {
+        CatalogTable table = (CatalogTable) catalog.getTable(path);
+        for (CatalogTable planned : List.of(table, table.copy(TABLE_OPTIONS))) {
+            ValidationException e = assertThrows(ValidationException.class, () -> createSink(catalog, path, planned));
+            for (String needle : needles) {
+                assertTrue(e.getMessage().contains(needle), e.getMessage());
+            }
+        }
     }
 
     @Test
@@ -317,12 +341,16 @@ class ClickHouseCatalogTest {
         CatalogTable table = (CatalogTable) catalog.getTable(EVENTS);
         Map<String, String> hinted = new HashMap<>(table.getOptions());
         hinted.putAll(hint);
-        ResolvedCatalogTable resolved = new ResolvedCatalogTable(table.copy(hinted),
+        createSink(catalog, EVENTS, table.copy(hinted));
+    }
+
+    private static void createSink(ClickHouseCatalog catalog, ObjectPath path, CatalogTable table) {
+        ResolvedCatalogTable resolved = new ResolvedCatalogTable(table,
                 ResolvedSchema.of(Column.physical("id", DataTypes.BIGINT().notNull())));
 
         DynamicTableSinkFactory factory = (DynamicTableSinkFactory) catalog.getFactory().get();
         factory.createDynamicTableSink(new FactoryUtil.DefaultDynamicTableContext(
-                ObjectIdentifier.of("ch", "analytics", "events"), resolved, Map.of(), new Configuration(),
+                ObjectIdentifier.of("ch", path.getDatabaseName(), path.getObjectName()), resolved, Map.of(), new Configuration(),
                 ClickHouseCatalogTest.class.getClassLoader(), false));
     }
 
@@ -460,6 +488,10 @@ class ClickHouseCatalogTest {
             Object table = parameters.get("table");
             if (table == null) {
                 return new ArrayList<>(inDatabase.keySet());
+            }
+            if (sql.contains("system.columns")) {
+                return ClickHouseColumn.parse(inDatabase.get(table)).stream()
+                        .map(ClickHouseColumn::getColumnName).collect(Collectors.toList());
             }
             return inDatabase.containsKey(table) ? List.of(table.toString()) : List.of();
         }
