@@ -1,6 +1,7 @@
 package org.apache.flink.connector.clickhouse.table;
 
 import com.clickhouse.client.api.Client;
+import com.clickhouse.client.api.ClientConfigProperties;
 import com.clickhouse.client.api.ClientMisconfigurationException;
 import com.clickhouse.client.api.metadata.TableSchema;
 
@@ -17,11 +18,16 @@ import java.util.stream.Collectors;
 
 import static org.apache.flink.connector.clickhouse.table.ClickHouseConnectorOptions.CLIENT_OPTIONS_PREFIX;
 import static org.apache.flink.connector.clickhouse.table.ClickHouseConnectorOptions.DATABASE;
+import static org.apache.flink.connector.clickhouse.table.ClickHouseConnectorOptions.SERVER_SETTINGS_PREFIX;
 import static org.apache.flink.connector.clickhouse.table.ClickHouseConnectorOptions.TABLE;
 import static org.apache.flink.connector.clickhouse.table.ClickHouseConnectorOptions.URL;
 
 /** The catalog's reads, made through the sink factory's planning client and introspection. */
 final class CatalogPlanningMetadataClient implements CatalogMetadataClient {
+
+    /** Each DESCRIBE row becomes a Flink column, so the user's profile or passthrough must not add rows or drop default_type. */
+    static final List<String> PINNED_DESCRIBE_SETTINGS = List.of(
+            "describe_include_virtual_columns", "describe_include_subcolumns", "describe_compact_output");
 
     private final Map<String, String> metadataOptions;
 
@@ -62,10 +68,20 @@ final class CatalogPlanningMetadataClient implements CatalogMetadataClient {
 
     @Override
     public TableSchema describe(String database, String table) {
-        Map<String, String> tableOptions = tableOptions(database, table);
-        Configuration options = Configuration.fromMap(tableOptions);
+        Map<String, String> describeOptions = describeOptions(database, table);
+        Configuration options = Configuration.fromMap(describeOptions);
         return ClickHouseDynamicTableSinkFactory.introspect(
-                options, ClickHouseDynamicTableSinkFactory.buildClientConfig(tableOptions, options));
+                options, ClickHouseDynamicTableSinkFactory.buildClientConfig(describeOptions, options));
+    }
+
+    /** The table's options with the DESCRIBE settings pinned off, in place of either spelling the user gave. */
+    Map<String, String> describeOptions(String database, String table) {
+        Map<String, String> describeOptions = tableOptions(database, table);
+        for (String setting : PINNED_DESCRIBE_SETTINGS) {
+            describeOptions.remove(CLIENT_OPTIONS_PREFIX + ClientConfigProperties.SERVER_SETTING_PREFIX + setting);
+            describeOptions.put(SERVER_SETTINGS_PREFIX + setting, "0");
+        }
+        return describeOptions;
     }
 
     /** The options the catalog returns the table with, so the sink's own DESCRIBE reads it identically. */

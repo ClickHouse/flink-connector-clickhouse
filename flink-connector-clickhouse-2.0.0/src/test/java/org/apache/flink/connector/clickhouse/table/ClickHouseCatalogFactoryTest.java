@@ -77,6 +77,24 @@ class ClickHouseCatalogFactoryTest {
         assertEquals(returnedWith, client.tableOptions("analytics", "events"));
     }
 
+    /** A profile or passthrough value of these would turn virtual columns and subcolumns into Flink columns. */
+    @Test void theDescribeSettingsArePinnedOffWhateverTheUserSet() {
+        Map<String, String> tableOptions = new ClickHouseCatalogFactory().tableOptions(Map.of(
+                "url", "http://localhost:1", "username", "default",
+                "clickhouse.server.describe_include_virtual_columns", "1",
+                "clickhouse.client.clickhouse_setting_describe_compact_output", "1"));
+        CatalogPlanningMetadataClient client =
+                new CatalogPlanningMetadataClient(ClickHouseCatalogFactory.metadataOptions(tableOptions));
+
+        Map<String, String> describedWith = new HashMap<>(client.tableOptions("analytics", "events"));
+        describedWith.remove("clickhouse.client.clickhouse_setting_describe_compact_output");
+        describedWith.put("clickhouse.server.describe_include_virtual_columns", "0");
+        describedWith.put("clickhouse.server.describe_include_subcolumns", "0");
+        describedWith.put("clickhouse.server.describe_compact_output", "0");
+
+        assertEquals(describedWith, client.describeOptions("analytics", "events"));
+    }
+
     @Test void urlAndUsernameAreRequired() {
         for (String required : List.of("url", "username")) {
             Map<String, String> options = options();

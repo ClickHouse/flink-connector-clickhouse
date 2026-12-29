@@ -232,6 +232,27 @@ public class ClickHouseCatalogIntegrationTests {
         Assertions.assertEquals(42L, rows.get(0).getLong("doubled"));
     }
 
+    /** The settings stand in for a user profile's: each would make DESCRIBE return rows that are not insertable columns. */
+    @Test
+    void describeSettingsOfTheUserDoNotChangeTheDerivedColumns() throws Exception {
+        String table = "catalog_describe_settings";
+        createTable(table, "id Int64, pair Tuple(a Int32, b String), parsed Int64 MATERIALIZED id * 2");
+
+        TableEnvironment env = environmentWithCatalog(
+                "'clickhouse.server.describe_include_virtual_columns' = '1'",
+                "'clickhouse.server.describe_include_subcolumns' = '1'",
+                "'clickhouse.server.describe_compact_output' = '1'");
+
+        Assertions.assertEquals(
+                List.of("id BIGINT NOT NULL", "pair ROW<`a` INT NOT NULL, `b` STRING NOT NULL> NOT NULL"),
+                columnsOf(env, inCatalog(table)));
+        env.executeSql("INSERT INTO " + inCatalog(table) + " VALUES (7, ROW(1, 'x'))").await();
+
+        List<GenericRecord> rows = readBack("id, parsed", table, 1);
+        Assertions.assertEquals(1, rows.size());
+        Assertions.assertEquals(14L, rows.get(0).getLong("parsed"));
+    }
+
     /** One unwritable column fails the table; the hand-declared table stays the way around it. */
     @Test
     void aColumnTheSinkCannotWriteFailsTheTableNamingIt() throws Exception {
