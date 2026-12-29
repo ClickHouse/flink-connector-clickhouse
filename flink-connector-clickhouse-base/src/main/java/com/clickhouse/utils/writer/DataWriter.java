@@ -94,7 +94,7 @@ public class DataWriter {
 
     public void writeTime(Duration value, boolean isNullable, ClickHouseDataType dataType, String column) throws IOException {
         if (Serialize.writeValuePreamble(out, isNullable, dataType, column, value)) {
-            BinaryStreamUtils.writeInt32(out, Math.toIntExact(value.getSeconds()));
+            BinaryStreamUtils.writeInt32(out, Math.toIntExact(toTicks(value, 0)));
         }
     }
 
@@ -106,11 +106,17 @@ public class DataWriter {
 
     public void writeTime64(Duration value, boolean isNullable, ClickHouseDataType dataType, String column, int scale) throws IOException {
         if (Serialize.writeValuePreamble(out, isNullable, dataType, column, value)) {
-            long ticks = Math.addExact(
-                    Math.multiplyExact(value.getSeconds(), POWERS_OF_TEN[scale]),
-                    value.getNano() / POWERS_OF_TEN[9 - scale]);
-            BinaryStreamUtils.writeInt64(out, ticks);
+            BinaryStreamUtils.writeInt64(out, toTicks(value, scale));
         }
+    }
+
+    // Drops the digits below the scale toward zero, as client-v2 does
+    private static long toTicks(Duration value, int scale) {
+        Duration abs = value.abs();
+        long ticks = Math.addExact(
+                Math.multiplyExact(abs.getSeconds(), POWERS_OF_TEN[scale]),
+                abs.getNano() / POWERS_OF_TEN[9 - scale]);
+        return value.isNegative() ? -ticks : ticks;
     }
 
     // clickhouse type String support

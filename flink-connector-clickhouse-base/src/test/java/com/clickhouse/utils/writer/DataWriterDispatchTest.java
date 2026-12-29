@@ -127,6 +127,23 @@ class DataWriterDispatchTest {
         assertArrayEquals(new byte[]{0x24, (byte) 0xfa, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff}, r);
     }
 
+    private static Stream<Arguments> negativeDurationsBelowTheScale() {
+        return Stream.of(
+            Arguments.of("Time", Duration.ofMillis(-1500), Duration.ofSeconds(-1)),
+            Arguments.of("Time", Duration.ofNanos(-1), Duration.ZERO),
+            Arguments.of("Time64(0)", Duration.ofMillis(-1500), Duration.ofSeconds(-1)),
+            Arguments.of("Time64(3)", Duration.ofNanos(-1), Duration.ZERO),
+            Arguments.of("Time64(3)", Duration.ofNanos(-1_500_500_000L), Duration.ofMillis(-1500))
+        );
+    }
+
+    @ParameterizedTest(name = "{1} in {0}")
+    @MethodSource("negativeDurationsBelowTheScale")
+    void negativeDurationDropsDigitsTowardZero(String type, Duration value, Duration stored) throws IOException {
+        ClickHouseColumn col = ClickHouseColumn.of("c", type);
+        assertArrayEquals(serialize(stored, col), serialize(value, col));
+    }
+
     @Test void dispatchNullableTime64Null() throws IOException {
         byte[] r = serialize(null, ClickHouseColumn.of("c", "Nullable(Time64(6))"));
         assertArrayEquals(new byte[]{1}, r);
