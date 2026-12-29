@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
@@ -127,12 +128,14 @@ public class ClickHouseCatalogIntegrationTests {
                         + "pair Tuple(a Int32, b String), counts Array(Nullable(Int32))");
 
         TableEnvironment env = environmentWithCatalog();
+        // A TIMESTAMP literal is a wall clock in the session's zone.
+        env.getConfig().set("table.local-time-zone", "UTC");
 
         Assertions.assertEquals(List.of(
                         "id BIGINT NOT NULL",
                         "name STRING NOT NULL",
                         "amount DECIMAL(18, 4) NOT NULL",
-                        "created_at TIMESTAMP(3) NOT NULL",
+                        "created_at TIMESTAMP_LTZ(3) NOT NULL",
                         "seen_at TIMESTAMP_LTZ(3) NOT NULL",
                         "uid STRING NOT NULL",
                         "event_day DATE NOT NULL",
@@ -368,28 +371,9 @@ public class ClickHouseCatalogIntegrationTests {
         createTable(table, "id Int64, small UInt8");
         TableEnvironment env = environmentWithCatalog("'sink.strict-numeric-mapping' = 'true'");
 
-        assertFailsWith(() -> env.executeSql(
-                        "INSERT INTO " + inCatalog(table) + " VALUES (1, CAST(7 AS SMALLINT))"),
-                "Column 'small'", "remove 'sink.strict-numeric-mapping' from the catalog",
-                "/*+ OPTIONS('sink.strict-numeric-mapping' = 'false') */");
-
-        // Flink's unsupported-option error lists the strict option too, and is no strict rejection.
-        Exception unsupported = Assertions.assertThrows(Exception.class, () -> env.executeSql("INSERT INTO "
-                + inCatalog(table) + " /*+ OPTIONS('sink.no-such-option' = '1') */ VALUES (1, CAST(7 AS SMALLINT))"));
-        Assertions.assertTrue(ExceptionUtils.findThrowableWithMessage(unsupported, "Unsupported options").isPresent(),
-                ExceptionUtils.stringifyException(unsupported));
-        Assertions.assertFalse(ExceptionUtils.findThrowableWithMessage(unsupported, "from the catalog").isPresent(),
-                ExceptionUtils.stringifyException(unsupported));
-
-        // A catalog without the option has nothing to remove: there the hint turned strict mapping on.
-        TableEnvironment lenient = environmentWithCatalog();
-        Exception hinted = Assertions.assertThrows(Exception.class, () -> lenient.executeSql("INSERT INTO "
-                + inCatalog(table) + " /*+ OPTIONS('sink.strict-numeric-mapping' = 'true') */ VALUES (1, CAST(7 AS SMALLINT))"));
-        Assertions.assertTrue(ExceptionUtils.findThrowableWithMessage(
-                        hinted, "remove 'sink.strict-numeric-mapping' from the statement's OPTIONS hint").isPresent(),
-                ExceptionUtils.stringifyException(hinted));
-        Assertions.assertFalse(ExceptionUtils.findThrowableWithMessage(hinted, "from the catalog").isPresent(),
-                ExceptionUtils.stringifyException(hinted));
+        assertFailsWith(() -> env.executeSql("INSERT INTO " + inCatalog(table) + " VALUES (1, CAST(7 AS SMALLINT))"),
+                "Column 'small'", "set 'exact-numbers' = 'true' on the catalog",
+                "turn 'sink.strict-numeric-mapping' off");
 
         env.executeSql("INSERT INTO " + inCatalog(table)
                 + " /*+ OPTIONS('sink.strict-numeric-mapping' = 'false') */ VALUES (1, CAST(7 AS SMALLINT))").await();
@@ -399,19 +383,125 @@ public class ClickHouseCatalogIntegrationTests {
         Assertions.assertEquals("7", rows.get(0).getString("small_s"));
     }
 
-    /** The scale is derived, so strict mapping accepts the rounding as it would for a declared DECIMAL. */
+    /** It shapes the derived types, so as a hint it would come too late; Flink refuses it there. */
     @Test
-    void aWideDecimalIsRoundedToItsDerivedScaleEvenUnderStrictMapping() throws Exception {
-        String table = "catalog_wide_decimal";
-        createTable(table, "id Int64, amount Decimal(76, 18)");
-        TableEnvironment env = environmentWithCatalog("'sink.strict-numeric-mapping' = 'true'");
+    void exactNumbersIsSetOnTheCatalogAndRefusedAsAHint() throws Exception {
+        String table = "catalog_exact_option";
+        createTable(table, "id Int64, small UInt8");
+        TableEnvironment lenient = environmentWithCatalog();
 
-        env.executeSql("INSERT INTO " + inCatalog(table)
-                + " VALUES (1, CAST('0.123456789012345678' AS DECIMAL(38, 18)))").await();
+        Exception hinted = Assertions.assertThrows(Exception.class, () -> lenient.executeSql("INSERT INTO "
+                + inCatalog(table) + " /*+ OPTIONS('exact-numbers' = 'true') */ VALUES (1, CAST(7 AS SMALLINT))"));
+        Assertions.assertTrue(ExceptionUtils.findThrowableWithMessage(hinted, "Unsupported options").isPresent(),
+                ExceptionUtils.stringifyException(hinted));
+        // Flink's error lists the strict option among the supported ones, and is no strict rejection.
+        Assertions.assertFalse(ExceptionUtils.findThrowableWithMessage(hinted, "on the catalog").isPresent(),
+                ExceptionUtils.stringifyException(hinted));
 
-        List<GenericRecord> rows = readBack("id, toString(amount) AS amount_s", table, 1);
+        // The derived text passes strict mapping too.
+        TableEnvironment exact = environmentWithCatalog(
+                "'exact-numbers' = 'true'", "'sink.strict-numeric-mapping' = 'true'");
+        Assertions.assertEquals(List.of("id BIGINT NOT NULL", "small STRING NOT NULL"), columnsOf(exact, inCatalog(table)));
+        exact.executeSql("INSERT INTO " + inCatalog(table) + " VALUES (1, CAST(7 AS STRING))").await();
+        List<GenericRecord> rows = readBack("id, toString(small) AS small_s", table, 1);
         Assertions.assertEquals(1, rows.size());
-        Assertions.assertEquals("0.123457", rows.get(0).getString("amount_s"));
+        Assertions.assertEquals("7", rows.get(0).getString("small_s"));
+    }
+
+    /** Numbers Flink has no type for arrive as text, so every digit is stored and nothing is rounded or nulled. */
+    @Test
+    void numbersBeyondFlinksDecimalAreStoredExactlyOrFail() throws Exception {
+        String table = "catalog_wide_numbers";
+        createTable(table, "id Int64, amount Nullable(Decimal(76, 20)), i256 Int256, u256 UInt256, "
+                + "amounts Array(Nullable(Decimal(76, 20))), by_number Map(UInt256, Decimal(76, 20)), "
+                + "pair Tuple(a Int128, b Decimal(76, 20))");
+        TableEnvironment env = environmentWithCatalog();
+        Assertions.assertEquals(List.of(
+                        "id BIGINT NOT NULL", "amount STRING", "i256 STRING NOT NULL", "u256 STRING NOT NULL",
+                        "amounts ARRAY<STRING> NOT NULL", "by_number MAP<STRING, STRING NOT NULL> NOT NULL",
+                        "pair ROW<`a` STRING NOT NULL, `b` STRING NOT NULL> NOT NULL"),
+                columnsOf(env, inCatalog(table)));
+
+        String amount = "9".repeat(56) + "." + "9".repeat(20);
+        String i256 = BigInteger.ONE.shiftLeft(255).negate().toString();
+        String u256 = BigInteger.ONE.shiftLeft(256).subtract(BigInteger.ONE).toString();
+        String i128 = BigInteger.ONE.shiftLeft(127).negate().toString();
+        String rest = String.format(", '%s', '%s', ARRAY['-%s', CAST(NULL AS STRING)], MAP['%s', '-%s'], ROW('%s', '%s'))",
+                i256, u256, amount, u256, amount, i128, amount);
+        env.executeSql("INSERT INTO " + inCatalog(table) + " VALUES (1, '" + amount + "'" + rest
+                + ", (2, CAST(NULL AS STRING)" + rest
+                // 33 integer digits: DECIMAL(38, 6), the closest Flink type, would have made this NULL.
+                + ", (3, CAST(CAST('123456789012345678901234567890123' AS DECIMAL(38, 0)) AS STRING)" + rest).await();
+
+        List<GenericRecord> rows = readBack("id, ifNull(toString(amount), 'null') AS amount_s, toString(i256) AS i256_s, "
+                + "toString(u256) AS u256_s, toString(amounts) AS amounts_s, toString(by_number) AS by_number_s, "
+                + "toString(pair) AS pair_s", table, 3);
+        Assertions.assertEquals(List.of(amount, "null", "123456789012345678901234567890123"),
+                rows.stream().map(row -> row.getString("amount_s")).collect(Collectors.toList()));
+        for (GenericRecord row : rows) {
+            Assertions.assertEquals(i256, row.getString("i256_s"));
+            Assertions.assertEquals(u256, row.getString("u256_s"));
+            Assertions.assertEquals("[-" + amount + ",NULL]", row.getString("amounts_s"));
+            Assertions.assertEquals("{" + u256 + ":-" + amount + "}", row.getString("by_number_s"));
+            Assertions.assertEquals("(" + i128 + "," + amount + ")", row.getString("pair_s"));
+        }
+    }
+
+    /** Each value that an implicit cast to the column's DECIMAL would have nulled or rounded fails the job. */
+    @Test
+    void exactNumbersStoresNumbersExactlyOrFails() throws Exception {
+        String table = "catalog_exact";
+        createTable(table, "id Int64, amount Nullable(Decimal(10, 2)), big UInt64");
+        TableEnvironment env = environmentWithCatalog("'exact-numbers' = 'true'");
+
+        assertFailsWith(() -> insertExact(env, table, "CAST('123456789012.34' AS DECIMAL(20, 2))", "1"),
+                "Column 'amount': value 123456789012.34 does not fit Decimal(10, 2) exactly");
+        assertFailsWith(() -> insertExact(env, table, "CAST('1.2399' AS DECIMAL(10, 4))", "1"),
+                "Column 'amount': value 1.2399 does not fit Decimal(10, 2) exactly");
+        assertFailsWith(() -> insertExact(env, table, "1", "CAST('1.5' AS DECIMAL(20, 4))"),
+                "Column 'big': value 1.5000 is not an integer");
+        // An uncast number is refused by the planner instead of squeezed into the column's type.
+        assertFailsWith(() -> env.executeSql("INSERT INTO " + inCatalog(table) + " VALUES (1, 1.5, '1')"),
+                "Incompatible types for sink column 'amount'");
+        Assertions.assertEquals(0, readBack("id", table, 0).size());
+
+        insertExact(env, table, "CAST('99999999.9900' AS DECIMAL(20, 4))", "CAST('18446744073709551615' AS DECIMAL(20, 0))");
+        insertExact(env, table, "CAST(NULL AS DECIMAL(10, 2))", "0");
+        List<GenericRecord> rows = readBack(
+                "id, ifNull(toString(amount), 'null') AS amount_s, toString(big) AS big_s", table, 2);
+        Assertions.assertEquals(List.of("99999999.99/18446744073709551615", "null/0"), rows.stream()
+                .map(row -> row.getString("amount_s") + "/" + row.getString("big_s")).sorted().collect(Collectors.toList()));
+    }
+
+    private static void insertExact(TableEnvironment env, String table, String amount, String big) throws Exception {
+        env.executeSql(String.format("INSERT INTO %s VALUES (1, CAST(%s AS STRING), CAST(%s AS STRING))",
+                inCatalog(table), amount, big)).await();
+    }
+
+    /** A column without a zone is an instant too, whatever the session's zone and {@code sink.timezone} are. */
+    @Test
+    void anInstantIsStoredUnshiftedWhateverTheSessionZone() throws Exception {
+        String table = "catalog_instants";
+        createTable(table, "id Int64, at DateTime64(3), at_s DateTime, zoned DateTime64(3, 'Asia/Tokyo')");
+        long instant = Instant.parse("2026-01-15T12:00:00Z").toEpochMilli();
+
+        String[] sessionZones = {"America/New_York", "Asia/Tokyo"};
+        for (int i = 0; i < sessionZones.length; i++) {
+            TableEnvironment env = environmentWithCatalog("'sink.timezone' = 'Europe/Berlin'");
+            env.getConfig().set("table.local-time-zone", sessionZones[i]);
+            String ltz = "TO_TIMESTAMP_LTZ(" + instant + ", 3)";
+            env.executeSql(String.format("INSERT INTO %s VALUES (%d, %s, %s, %s)",
+                    inCatalog(table), i, ltz, ltz, ltz)).await();
+        }
+
+        List<GenericRecord> rows = readBack("id, toString(toUnixTimestamp64Milli(at)) AS at_ms, "
+                + "toString(toUnixTimestamp(at_s)) AS at_sec, toString(toUnixTimestamp64Milli(zoned)) AS zoned_ms", table, 2);
+        Assertions.assertEquals(2, rows.size());
+        for (GenericRecord row : rows) {
+            Assertions.assertEquals(String.valueOf(instant), row.getString("at_ms"));
+            Assertions.assertEquals(String.valueOf(instant / 1000), row.getString("at_sec"));
+            Assertions.assertEquals(String.valueOf(instant), row.getString("zoned_ms"));
+        }
     }
 
     /** Visible and writable, not readable: the connector has no table source. */

@@ -11,6 +11,7 @@ import java.util.Objects;
 import java.util.Set;
 
 import static org.apache.flink.connector.clickhouse.table.ClickHouseConnectorOptions.SINK_STRICT_NUMERIC_MAPPING;
+import static org.apache.flink.connector.clickhouse.table.catalog.ClickHouseCatalogOptions.EXACT_NUMBERS;
 
 /**
  * The connector's sink factory as {@link ClickHouseCatalog} hands it to the planner: the same sink,
@@ -19,12 +20,9 @@ import static org.apache.flink.connector.clickhouse.table.ClickHouseConnectorOpt
 final class ClickHouseCatalogSinkFactory implements DynamicTableSinkFactory {
 
     private final DynamicTableSinkFactory sinkFactory;
-    /** False when only an OPTIONS hint can have turned strict mapping on. */
-    private final boolean strictCatalog;
 
-    ClickHouseCatalogSinkFactory(DynamicTableSinkFactory sinkFactory, Map<String, String> catalogTableOptions) {
+    ClickHouseCatalogSinkFactory(DynamicTableSinkFactory sinkFactory) {
         this.sinkFactory = Objects.requireNonNull(sinkFactory, "sinkFactory");
-        this.strictCatalog = isStrict(catalogTableOptions);
     }
 
     @Override
@@ -64,18 +62,11 @@ final class ClickHouseCatalogSinkFactory implements DynamicTableSinkFactory {
                 && isStrict(tableOptions);
     }
 
-    private ValidationException withCatalogRemedy(ValidationException failure) {
+    private static ValidationException withCatalogRemedy(ValidationException failure) {
         return new ValidationException(String.format(
-                "%s A catalog table's Flink types are derived, so this one cannot be redeclared: %s.",
-                failure.getMessage(), turnStrictMappingOff()), failure);
-    }
-
-    private String turnStrictMappingOff() {
-        String option = SINK_STRICT_NUMERIC_MAPPING.key();
-        return strictCatalog
-                ? String.format("remove '%s' from the catalog, or override it for a statement with "
-                        + "/*+ OPTIONS('%s' = 'false') */", option, option)
-                : String.format("remove '%s' from the statement's OPTIONS hint", option);
+                "%s A catalog table's Flink types are derived, so this one cannot be redeclared: set '%s' = 'true' "
+                + "on the catalog to derive the column as STRING, or turn '%s' off.",
+                failure.getMessage(), EXACT_NUMBERS.key(), SINK_STRICT_NUMERIC_MAPPING.key()), failure);
     }
 
     private static boolean isStrict(Map<String, String> options) {

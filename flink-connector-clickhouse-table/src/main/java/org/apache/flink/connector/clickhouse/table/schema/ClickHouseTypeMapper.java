@@ -21,6 +21,7 @@ import org.apache.flink.table.types.logical.MultisetType;
 import org.apache.flink.table.types.logical.RowType;
 import org.apache.flink.table.types.logical.TimestampType;
 
+import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -53,7 +54,8 @@ import static com.clickhouse.utils.writer.DataWriter.unwrapSimpleAggregateFuncti
  * integer's digit boundary, the {@code Date}/{@code DateTime} ranges, {@code FixedString} lengths, UUID
  * text — is checked per record naming the column (the client's writer would fail without it or, for
  * UInt64 inside composites, wrap the value silently). Under {@code sink.strict-numeric-mapping} the
- * numeric pairs, which have a wider column to switch to, are rejected at planning instead.
+ * numeric pairs, which have a wider column to switch to, are rejected at planning instead. A number
+ * carried as text is parsed exactly: Flink never casts to STRING implicitly, so nothing was lost before.
  *
  * <p>{@code build*Converter} methods run once per column at planning time; {@code toPayload*}
  * methods run per record on the TaskManager. Wrapper shedding is shared with the write path
@@ -436,18 +438,23 @@ public final class ClickHouseTypeMapper {
         }
         return value -> {
             BigInteger integer = ((DecimalData) value).toBigDecimal().toBigIntegerExact();
-            if (integer.signum() < 0 && !targetType.isSigned()) {
-                throw new IllegalArgumentException(
-                        "Column '" + columnPathText + "': value " + integer
-                        + " is negative and cannot be written to the unsigned type " + targetType);
-            }
-            if (integer.compareTo(min) < 0 || integer.compareTo(max) > 0) {
-                throw new IllegalArgumentException(
-                        "Column '" + columnPathText + "': value " + integer
-                        + " is outside the " + targetType + " range " + min + ".." + max);
-            }
+            checkIntegerRange(integer, targetType, min, max, columnPathText);
             return narrow.convert(integer);
         };
+    }
+
+    private static void checkIntegerRange(BigInteger integer, ClickHouseDataType targetType,
+                                          BigInteger min, BigInteger max, String columnPathText) {
+        if (integer.signum() < 0 && !targetType.isSigned()) {
+            throw new IllegalArgumentException(
+                    "Column '" + columnPathText + "': value " + integer
+                    + " is negative and cannot be written to the unsigned type " + targetType);
+        }
+        if (integer.compareTo(min) < 0 || integer.compareTo(max) > 0) {
+            throw new IllegalArgumentException(
+                    "Column '" + columnPathText + "': value " + integer
+                    + " is outside the " + targetType + " range " + min + ".." + max);
+        }
     }
 
     private static BigInteger integerMin(ClickHouseDataType type) {
@@ -504,9 +511,78 @@ public final class ClickHouseTypeMapper {
                 return buildFixedStringConverter(target.getPrecision(), columnPathText);
             case UUID:
                 return buildUuidConverter(columnPathText);
+            case Decimal:
+            case Decimal32:
+            case Decimal64:
+            case Decimal128:
+            case Decimal256:
+                return buildTextDecimalConverter(target.getPrecision(), target.getScale(), columnPathText);
+            // Not Int8..Int64: Flink has their exact types and casts nothing wider to them implicitly.
+            case Int128:
+            case Int256:
+            case UInt8:
+            case UInt16:
+            case UInt32:
+            case UInt64:
+            case UInt128:
+            case UInt256:
+                return buildTextIntegerConverter(target.getDataType(), columnPathText);
             default:
-                throw noConversion(flinkType, "String, FixedString(n), UUID, JSON");
+                throw noConversion(flinkType, "String, FixedString(n), UUID, JSON, Decimal(p,s), "
+                        + "Int128, Int256, UInt8..UInt256");
         }
+    }
+
+    /** Text into Decimal(p, s): the value must fit as it is; only trailing zeros may exceed the scale. */
+    private static ValueConverter buildTextDecimalConverter(int precision, int scale, String columnPathText) {
+        int maxIntegerDigits = precision - scale;
+        return value -> {
+            String text = value.toString();
+            BigDecimal number = parseNumber(text, columnPathText);
+            if (number.scale() > scale || integerDigits(number) > maxIntegerDigits) {
+                throw new IllegalArgumentException(String.format(
+                        "Column '%s': value %s does not fit Decimal(%d, %d) exactly",
+                        columnPathText, text, precision, scale));
+            }
+            return number.setScale(scale);
+        };
+    }
+
+    private static ValueConverter buildTextIntegerConverter(ClickHouseDataType targetType, String columnPathText) {
+        ValueConverter narrow = integerNarrowing(targetType);
+        BigInteger min = integerMin(targetType);
+        BigInteger max = integerMax(targetType);
+        int maxDigits = targetType.getMaxPrecision();
+        return value -> {
+            String text = value.toString();
+            BigDecimal number = parseNumber(text, columnPathText);
+            if (number.scale() > 0) {
+                throw new IllegalArgumentException(
+                        "Column '" + columnPathText + "': value " + text + " is not an integer, as " + targetType + " needs");
+            }
+            if (integerDigits(number) > maxDigits) {
+                throw new IllegalArgumentException(
+                        "Column '" + columnPathText + "': value " + text
+                        + " is outside the " + targetType + " range " + min + ".." + max);
+            }
+            BigInteger integer = number.toBigIntegerExact();
+            checkIntegerRange(integer, targetType, min, max, columnPathText);
+            return narrow.convert(integer);
+        };
+    }
+
+    /** Without trailing zeros, so that scale and digits are those the value needs. */
+    private static BigDecimal parseNumber(String text, String columnPathText) {
+        try {
+            return new BigDecimal(text).stripTrailingZeros();
+        } catch (ArithmeticException | NumberFormatException e) {
+            throw new IllegalArgumentException("Column '" + columnPathText + "': value is not a number: " + text, e);
+        }
+    }
+
+    /** Checked before a value is expanded: '1E999999999' would otherwise fill the heap. */
+    private static long integerDigits(BigDecimal number) {
+        return number.signum() == 0 ? 0 : (long) number.precision() - number.scale();
     }
 
     /** Checked whatever the CHAR/VARCHAR length: Flink does not enforce declared lengths by default, and the client's own check throws without the column name. */
@@ -702,7 +778,7 @@ public final class ClickHouseTypeMapper {
         ValueConverter keyConverter = buildMapKeyConverter(keyType, target.getKeyInfo(), options, columnPathText);
         ValueConverter valueConverter = buildMapValueConverter(valueType, valueColumn, options, columnPathText);
         return buildPayloadMapConverter(keyType, keyConverter, valueType, valueConverter,
-                valueColumn.isNullable(), columnPathText);
+                valueColumn.isNullable(), isTextNumber(keyType, target.getKeyInfo()), columnPathText);
     }
 
     /**
@@ -719,7 +795,15 @@ public final class ClickHouseTypeMapper {
         ValueConverter keyConverter = buildMapKeyConverter(elementType, target.getKeyInfo(), options, columnPathText);
         ValueConverter countConverter =
                 buildMultisetCountConverter(columnPathText, countTarget, options);
-        return buildPayloadMapConverter(elementType, keyConverter, countType, countConverter, false, columnPathText);
+        return buildPayloadMapConverter(elementType, keyConverter, countType, countConverter, false,
+                isTextNumber(elementType, target.getKeyInfo()), columnPathText);
+    }
+
+    /** Distinct texts can be one number ('1.0' and '1.00'), so such keys may collide once parsed. */
+    private static boolean isTextNumber(LogicalType flinkType, ClickHouseColumn column) {
+        boolean text = flinkType.getTypeRoot() == LogicalTypeRoot.CHAR || flinkType.getTypeRoot() == LogicalTypeRoot.VARCHAR;
+        return text && column.getDataType() != ClickHouseDataType.String
+                && column.getDataType() != ClickHouseDataType.FixedString;
     }
 
     /**
@@ -763,11 +847,12 @@ public final class ClickHouseTypeMapper {
     /** Shared by MAP and MULTISET: both arrive as {@code MapData} and target a ClickHouse {@code Map}. */
     private static ValueConverter buildPayloadMapConverter(LogicalType keyType, ValueConverter keyConverter,
                                                       LogicalType valueType, ValueConverter valueConverter,
-                                                      boolean nullableValues, String columnPathText) {
+                                                      boolean nullableValues, boolean rejectEqualKeys,
+                                                      String columnPathText) {
         ArrayData.ElementGetter keyGetter = nullCheckingElementGetter(keyType);
         ArrayData.ElementGetter valueGetter = nullCheckingElementGetter(valueType);
         return value -> toPayloadMap((MapData) value, keyGetter, valueGetter,
-                keyConverter, valueConverter, nullableValues, columnPathText);
+                keyConverter, valueConverter, nullableValues, rejectEqualKeys, columnPathText);
     }
 
     /**
@@ -837,6 +922,7 @@ public final class ClickHouseTypeMapper {
                                                         ValueConverter keyConverter,
                                                         ValueConverter valueConverter,
                                                         boolean nullableValues,
+                                                        boolean rejectEqualKeys,
                                                         String columnPathText) {
         ArrayData keys = map.keyArray();
         ArrayData values = map.valueArray();
@@ -855,7 +941,12 @@ public final class ClickHouseTypeMapper {
                         "Column '" + columnPathText + "': null map value cannot be written to a non-Nullable "
                         + "ClickHouse Map value type");
             }
-            result.put((String) keyConverter.convert(key), value == null ? null : valueConverter.convert(value));
+            String payloadKey = (String) keyConverter.convert(key);
+            if (rejectEqualKeys && result.containsKey(payloadKey)) {
+                throw new IllegalArgumentException(
+                        "Column '" + columnPathText + "': two map keys are the same number " + payloadKey);
+            }
+            result.put(payloadKey, value == null ? null : valueConverter.convert(value));
         }
         return result;
     }

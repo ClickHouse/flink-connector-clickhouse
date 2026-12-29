@@ -109,6 +109,11 @@ class ClickHouseCatalogFactoryTest {
         assertRejected(options("table", "events"), "Unsupported options", "table");
     }
 
+    @Test void exactNumbersIsACatalogOption() {
+        create(options("exact-numbers", "true"));
+        assertRejected(options("exact-numbers", "maybe"), "exact-numbers");
+    }
+
     @Test void everySinkOptionIsAcceptedOnTheCatalog() {
         create(options(
                 "password", "secret",
@@ -154,9 +159,9 @@ class ClickHouseCatalogFactoryTest {
         assertFalse(ssl.getMessage().contains("Could not read the metadata"), ssl.getMessage());
     }
 
-    @Test void tablesTakeEveryCatalogOptionButTheDefaultDatabase() {
+    @Test void tablesTakeEveryCatalogOptionButTheCatalogsOwn() {
         Map<String, String> catalogOptions = options(
-                "default-database", "analytics", "sink.max-retries", "3", "clickhouse.server.async_insert", "1");
+                "default-database", "analytics", "exact-numbers", "true", "sink.max-retries", "3", "clickhouse.server.async_insert", "1");
         // FactoryUtil strips the discovery key before the factory sees the options.
         catalogOptions.remove("type");
 

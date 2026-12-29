@@ -47,13 +47,16 @@ public class ClickHouseCatalog extends AbstractCatalog {
     private final Map<String, String> tableOptions;
     private final CatalogMetadataReader metadata;
     private final ClickHouseCatalogSinkFactory sinkFactory;
+    private final boolean exactNumbers;
 
-    public ClickHouseCatalog(String name, String defaultDatabase, Map<String, String> tableOptions,
+    /** @param exactNumbers derive the columns whose numbers Flink could change as STRING */
+    public ClickHouseCatalog(String name, String defaultDatabase, boolean exactNumbers, Map<String, String> tableOptions,
                              CatalogMetadataClient metadata, DynamicTableSinkFactory sinkFactory) {
         super(name, defaultDatabase);
         this.tableOptions = Collections.unmodifiableMap(new HashMap<>(tableOptions));
         this.metadata = new CatalogMetadataReader(metadata);
-        this.sinkFactory = new ClickHouseCatalogSinkFactory(sinkFactory, this.tableOptions);
+        this.sinkFactory = new ClickHouseCatalogSinkFactory(sinkFactory);
+        this.exactNumbers = exactNumbers;
     }
 
     /** Runs at CREATE CATALOG, so a wrong endpoint, credential or default database fails there. */
@@ -130,7 +133,8 @@ public class ClickHouseCatalog extends AbstractCatalog {
         Map<String, String> options = new HashMap<>(tableOptions);
         options.put(DATABASE.key(), tablePath.getDatabaseName());
         options.put(TABLE.key(), tablePath.getObjectName());
-        return new ClickHouseCatalogTable(CatalogSchemaDeriver.derive(clickHouseSchema, tablePath.getFullName()), options);
+        return new ClickHouseCatalogTable(
+                CatalogSchemaDeriver.derive(clickHouseSchema, tablePath.getFullName(), exactNumbers), options);
     }
 
     /** A name needing quotes would be spliced into the DESCRIBE unquoted and could read another table. */

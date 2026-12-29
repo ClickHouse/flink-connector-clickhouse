@@ -78,7 +78,7 @@ class ClickHouseCatalogTest {
     }
 
     private static ClickHouseCatalog catalog(FakeClickHouse clickHouse) {
-        return new ClickHouseCatalog("ch", "default", TABLE_OPTIONS, clickHouse, NO_SINK);
+        return new ClickHouseCatalog("ch", "default", false, TABLE_OPTIONS, clickHouse, NO_SINK);
     }
 
     @Test
@@ -126,7 +126,7 @@ class ClickHouseCatalogTest {
         FakeClickHouse clickHouse = clickHouse();
         catalog(clickHouse).open();
 
-        ClickHouseCatalog misconfigured = new ClickHouseCatalog("ch", "staging", TABLE_OPTIONS, clickHouse, NO_SINK);
+        ClickHouseCatalog misconfigured = new ClickHouseCatalog("ch", "staging", false, TABLE_OPTIONS, clickHouse, NO_SINK);
         ValidationException e = assertThrows(ValidationException.class, misconfigured::open);
         assertTrue(e.getMessage().contains("'staging'"), e.getMessage());
         assertTrue(e.getMessage().contains("'default-database'"), e.getMessage());
@@ -266,31 +266,30 @@ class ClickHouseCatalogTest {
         assertTrue(e.getMessage().contains("analytics.events"), e.getMessage());
     }
 
-    /** The user declared no Flink type to change, so the rejection names what they can: the option. */
+    @Test
+    void exactNumbersDerivesNumbersAsText() throws Exception {
+        FakeClickHouse clickHouse = clickHouse();
+        clickHouse.table("analytics", "events", "id Int64, amount Nullable(Decimal(10, 2)), small UInt8");
+
+        CatalogBaseTable table = new ClickHouseCatalog("ch", "default", true, TABLE_OPTIONS, clickHouse, NO_SINK).getTable(EVENTS);
+
+        assertEquals(Schema.newBuilder()
+                .column("id", DataTypes.BIGINT().notNull())
+                .column("amount", DataTypes.STRING())
+                .column("small", DataTypes.STRING().notNull())
+                .build(), table.getUnresolvedSchema());
+    }
+
+    /** The user declared no Flink type to change, so the rejection names the options they can. */
     @Test
     void aStrictMappingRejectionNamesWhatACatalogUserCanChange() {
         ValidationException rejection = new ValidationException(STRICT_REJECTION);
 
-        ValidationException e = assertThrows(ValidationException.class, () -> createSink(rejection));
+        ValidationException e = assertThrows(ValidationException.class, () -> createSink(STRICT, rejection));
 
         assertTrue(e.getMessage().startsWith(STRICT_REJECTION), e.getMessage());
-        assertTrue(e.getMessage().contains("remove 'sink.strict-numeric-mapping' from the catalog"), e.getMessage());
-        assertTrue(e.getMessage().contains("/*+ OPTIONS('sink.strict-numeric-mapping' = 'false') */"), e.getMessage());
-        assertSame(rejection, e.getCause());
-    }
-
-    /** A catalog that never set the option has nothing to remove: the hint turned strict mapping on. */
-    @Test
-    void aStrictMappingRejectionCausedByAHintNamesTheHint() {
-        ValidationException rejection = new ValidationException(STRICT_REJECTION);
-
-        ValidationException e = assertThrows(ValidationException.class,
-                () -> createSink(Map.of(), STRICT, rejection));
-
-        assertTrue(e.getMessage().startsWith(STRICT_REJECTION), e.getMessage());
-        assertTrue(e.getMessage().contains("remove 'sink.strict-numeric-mapping' from the statement's OPTIONS hint"),
-                e.getMessage());
-        assertFalse(e.getMessage().contains("from the catalog"), e.getMessage());
+        assertTrue(e.getMessage().contains("set 'exact-numbers' = 'true' on the catalog"), e.getMessage());
+        assertTrue(e.getMessage().contains("turn 'sink.strict-numeric-mapping' off"), e.getMessage());
         assertSame(rejection, e.getCause());
     }
 
@@ -298,7 +297,7 @@ class ClickHouseCatalogTest {
     void anyOtherSinkFailureIsPassedOn() {
         ValidationException failure = new ValidationException("Could not read the schema of ClickHouse table");
 
-        assertSame(failure, assertThrows(ValidationException.class, () -> createSink(failure)));
+        assertSame(failure, assertThrows(ValidationException.class, () -> createSink(STRICT, failure)));
     }
 
     /** Flink's unsupported-option error lists every supported key, the strict option's among them. */
@@ -308,21 +307,13 @@ class ClickHouseCatalogTest {
                 + "Unsupported options:\n\nsink.buffer-flush.max-row\n\n"
                 + "Supported options:\n\nconnector\nsink.strict-numeric-mapping\nurl");
 
-        assertSame(failure, assertThrows(ValidationException.class, () -> createSink(failure)));
-    }
-
-    /** Asks a strict catalog's own factory for the sink of a table, as the planner does. */
-    private static void createSink(ValidationException sinkFailure) throws Exception {
-        createSink(STRICT, Map.of(), sinkFailure);
+        assertSame(failure, assertThrows(ValidationException.class, () -> createSink(STRICT, failure)));
     }
 
     /** The planner hands the factory the catalog's table with the statement's OPTIONS hint merged in. */
-    private static void createSink(Map<String, String> catalogOptions, Map<String, String> hint,
-                                   ValidationException sinkFailure) throws Exception {
-        Map<String, String> tableOptions = new HashMap<>(TABLE_OPTIONS);
-        tableOptions.putAll(catalogOptions);
+    private static void createSink(Map<String, String> hint, ValidationException sinkFailure) throws Exception {
         ClickHouseCatalog catalog =
-                new ClickHouseCatalog("ch", "default", tableOptions, clickHouse(), new StubSinkFactory(sinkFailure));
+                new ClickHouseCatalog("ch", "default", false, TABLE_OPTIONS, clickHouse(), new StubSinkFactory(sinkFailure));
         CatalogTable table = (CatalogTable) catalog.getTable(EVENTS);
         Map<String, String> hinted = new HashMap<>(table.getOptions());
         hinted.putAll(hint);

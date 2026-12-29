@@ -15,7 +15,6 @@ import org.apache.flink.table.types.logical.LogicalType;
 import org.apache.flink.table.types.logical.MapType;
 import org.apache.flink.table.types.logical.RowType;
 import org.apache.flink.table.types.logical.SmallIntType;
-import org.apache.flink.table.types.logical.TimestampType;
 import org.apache.flink.table.types.logical.TinyIntType;
 import org.apache.flink.table.types.logical.VarCharType;
 
@@ -31,52 +30,32 @@ import static com.clickhouse.utils.writer.DataWriter.unwrapSimpleAggregateFuncti
  */
 final class CatalogTypeDeriver {
 
-    /** Neither option shapes a derived type; the check is the lenient one, as no Flink type passes the strict one for an unsigned column. */
+    /** Neither option shapes a derived type. */
     private static final TypeMappingOptions REVERSE_MAPPING_OPTIONS = new TypeMappingOptions(ZoneOffset.UTC, false);
-
-    private static final int MIN_WIDE_DECIMAL_SCALE = 6;
 
     private CatalogTypeDeriver() {}
 
     /**
      * The Flink type a hand-written DDL would declare for {@code column}, or a
      * {@link TypeMappingException} when the sink cannot write the column.
+     *
+     * @param exactNumbers derive STRING for every number Flink's implicit casts could round or null
      */
-    static LogicalType toFlinkType(ClickHouseColumn column) {
-        LogicalType flinkType = counterpartOf(column);
+    static LogicalType toFlinkType(ClickHouseColumn column, boolean exactNumbers) {
+        LogicalType flinkType = counterpartOf(column, exactNumbers);
         // The forward matrix stays the one authority on what is writable.
         ClickHouseTypeMapper.converterFor(flinkType, column, REVERSE_MAPPING_OPTIONS, column.getColumnName());
         return flinkType;
     }
 
-    /** True iff a Decimal at any nesting level of a writable {@code column} has more digits than its derived type. */
-    static boolean narrowsDecimal(ClickHouseColumn column) {
-        ClickHouseColumn target = unwrapSimpleAggregateFunction(column);
-        switch (target.getDataType()) {
-            // Only these derive their nested columns; a JSON column's typed paths are nested columns too.
-            case Array:
-            case Map:
-            case Tuple:
-                return target.getNestedColumns().stream().anyMatch(CatalogTypeDeriver::narrowsDecimal);
-            case Decimal:
-            case Decimal32:
-            case Decimal64:
-            case Decimal128:
-            case Decimal256:
-                return target.getPrecision() > DecimalType.MAX_PRECISION;
-            default:
-                return false;
-        }
-    }
-
     /** Nullable exactly where the column is, at every nesting level. */
-    private static LogicalType counterpartOf(ClickHouseColumn column) {
+    private static LogicalType counterpartOf(ClickHouseColumn column, boolean exactNumbers) {
         ClickHouseColumn target = unwrapSimpleAggregateFunction(column);
         ClickHouseTypeMapper.checkTargetWritable(target);
-        return bareCounterpartOf(target).copy(target.isNullable());
+        return bareCounterpartOf(target, exactNumbers).copy(target.isNullable());
     }
 
-    private static LogicalType bareCounterpartOf(ClickHouseColumn target) {
+    private static LogicalType bareCounterpartOf(ClickHouseColumn target, boolean exactNumbers) {
         switch (target.getDataType()) {
             case Bool:
                 return new BooleanType();
@@ -90,19 +69,19 @@ final class CatalogTypeDeriver {
                 return new BigIntType();
             // Unsigned columns take the narrowest signed Flink type holding their whole range.
             case UInt8:
-                return new SmallIntType();
+                return exactNumbers ? VarCharType.STRING_TYPE : new SmallIntType();
             case UInt16:
-                return new IntType();
+                return exactNumbers ? VarCharType.STRING_TYPE : new IntType();
             case UInt32:
-                return new BigIntType();
+                return exactNumbers ? VarCharType.STRING_TYPE : new BigIntType();
             case UInt64:
-                return new DecimalType(20, 0);
-            // Wider than Flink's 38 digits, so only that much of their range is reachable.
+                return exactNumbers ? VarCharType.STRING_TYPE : new DecimalType(20, 0);
+            // Wider than Flink's 38 digits: only text carries their whole range.
             case Int128:
             case Int256:
             case UInt128:
             case UInt256:
-                return new DecimalType(DecimalType.MAX_PRECISION, 0);
+                return VarCharType.STRING_TYPE;
             case Float32:
                 return new FloatType();
             case Float64:
@@ -112,7 +91,9 @@ final class CatalogTypeDeriver {
             case Decimal64:
             case Decimal128:
             case Decimal256:
-                return decimalCounterpart(target.getPrecision(), target.getScale());
+                return exactNumbers || target.getPrecision() > DecimalType.MAX_PRECISION
+                        ? VarCharType.STRING_TYPE
+                        : new DecimalType(target.getPrecision(), target.getScale());
             case String:
             case FixedString:
             case UUID:
@@ -121,44 +102,31 @@ final class CatalogTypeDeriver {
             case Date:
             case Date32:
                 return new DateType();
+            // An instant with or without a zone on the column; as TIMESTAMP, a TIMESTAMP_LTZ value would be cast to a wall clock.
             case DateTime:
-                return timestampCounterpart(target, 0);
+                return new LocalZonedTimestampType(0);
             case DateTime64:
-                return timestampCounterpart(target, target.getScale());
+                return new LocalZonedTimestampType(target.getScale());
             case Array:
-                return new ArrayType(counterpartOf(target.getNestedColumns().get(0)));
+                return new ArrayType(counterpartOf(target.getNestedColumns().get(0), exactNumbers));
             case Map:
                 // Nullable like every MAP key in Flink DDL; the forward matrix exempts it.
-                return new MapType(counterpartOf(target.getKeyInfo()).copy(true), counterpartOf(target.getValueInfo()));
+                return new MapType(counterpartOf(target.getKeyInfo(), exactNumbers).copy(true),
+                        counterpartOf(target.getValueInfo(), exactNumbers));
             case Tuple:
-                return rowCounterpart(target.getNestedColumns());
+                return rowCounterpart(target.getNestedColumns(), exactNumbers);
             default:
                 throw new IllegalStateException("Writable type " + target.getDataType() + " has no Flink counterpart");
         }
     }
 
-    /** Past Flink's 38 digits, Flink's own split: integer digits first, at least min(scale, 6) fractional. */
-    private static DecimalType decimalCounterpart(int precision, int scale) {
-        if (precision <= DecimalType.MAX_PRECISION) {
-            return new DecimalType(precision, scale);
-        }
-        int integerDigits = precision - scale;
-        return new DecimalType(DecimalType.MAX_PRECISION,
-                Math.max(DecimalType.MAX_PRECISION - integerDigits, Math.min(scale, MIN_WIDE_DECIMAL_SCALE)));
-    }
-
-    /** A column naming its zone holds instants; without one it is a wall clock in {@code sink.timezone}. */
-    private static LogicalType timestampCounterpart(ClickHouseColumn target, int precision) {
-        return target.hasTimeZone() ? new LocalZonedTimestampType(precision) : new TimestampType(precision);
-    }
-
     /** An unnamed Tuple gets Flink's own positional field names. */
-    private static LogicalType rowCounterpart(List<ClickHouseColumn> elements) {
+    private static LogicalType rowCounterpart(List<ClickHouseColumn> elements, boolean exactNumbers) {
         List<RowType.RowField> fields = new ArrayList<>(elements.size());
         for (int i = 0; i < elements.size(); i++) {
             String name = elements.get(i).getColumnName();
             fields.add(new RowType.RowField(
-                    name == null || name.isEmpty() ? "f" + i : name, counterpartOf(elements.get(i))));
+                    name == null || name.isEmpty() ? "f" + i : name, counterpartOf(elements.get(i), exactNumbers)));
         }
         return new RowType(fields);
     }

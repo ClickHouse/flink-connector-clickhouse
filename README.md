@@ -202,7 +202,7 @@ Connection options (required unless noted): `url`, `username`, `password` (defau
 |---|---|---|
 | `sink.timezone` | `UTC` | zone in which `TIMESTAMP` (no time zone) wall-clock values are interpreted; DST gap wall clocks shift forward, ambiguous fall-back wall clocks take the earlier offset |
 | `sink.ignore-unknown-flink-columns` | `false` | `true` drops Flink columns absent from the ClickHouse table instead of failing |
-| `sink.strict-numeric-mapping` | `false` | `true` rejects at planning every numeric type pair whose values may not all fit the column (a narrower or unsigned integer column, a `DECIMAL(p,0)` at an integer's digit boundary or into an unsigned integer), instead of range-checking each value at write time; lossless widening stays allowed |
+| `sink.strict-numeric-mapping` | `false` | `true` rejects at planning every numeric type pair whose values may not all fit the column (a narrower or unsigned integer column, a `DECIMAL(p,0)` at an integer's digit boundary or into an unsigned integer), instead of range-checking each value at write time; lossless widening stays allowed. It does not see what Flink's own casts lose: declare a number column `STRING` for that ([Exact numbers](#exact-numbers)) |
 
 **Passthrough**: `clickhouse.client.<key>` options are forwarded to the ClickHouse client,
 `clickhouse.server.<key>` become per-query server settings. The connector sends
@@ -233,7 +233,7 @@ planning naming the column and both types.
 | `DECIMAL(p, s)` | a `Decimal(p', s')` it fits; with `s = 0` also any `Int8..Int256` / `UInt8..UInt256` whose digits cover `p` | boundary precisions (`DECIMAL(19, 0)` → `Int64`, `DECIMAL(20, 0)` → `UInt64`) and unsigned targets are range-checked per record |
 | `FLOAT` | `Float32`, `Float64` | |
 | `DOUBLE` | `Float64` | `Float32` would round — `CAST` to `FLOAT` to round explicitly |
-| `CHAR` / `VARCHAR` / `STRING` | `String`, `FixedString(n)`, `UUID`, `JSON` | `FixedString` length checked in UTF-8 bytes per record, whatever the declared Flink length (Flink does not enforce it by default); `UUID` text checked per record |
+| `CHAR` / `VARCHAR` / `STRING` | `String`, `FixedString(n)`, `UUID`, `JSON`; `Decimal(p, s)`, `Int128`, `Int256`, `UInt8..UInt256` | a number is stored exactly or fails the job, see [Exact numbers](#exact-numbers); `FixedString` length checked in UTF-8 bytes per record, whatever the declared Flink length (Flink does not enforce it by default); `UUID` text checked per record |
 | `DATE` | `Date`, `Date32` | range-checked per record: `Date` 1970-01-01..2149-06-06, `Date32` 1900-01-01..2299-12-31 |
 | `TIMESTAMP(p)` / `TIMESTAMP_LTZ(p)` | `DateTime` (`p = 0`), `DateTime64(s >= p)` | range-checked per record: `DateTime` 1970-01-01..2106-02-07, `DateTime64` 1900-01-01..2299-12-31 (2262-04-11 at scale 9). Flink's default `TIMESTAMP` is precision 6 — declare `TIMESTAMP(3)` for `DateTime64(3)`. `TIMESTAMP` is a wall clock in `sink.timezone`; `TIMESTAMP_LTZ` an instant |
 | `ARRAY<t>` | `Array(T)` | nullable elements need `Array(Nullable(T))` |
@@ -250,6 +250,23 @@ Everywhere: nullable Flink columns need `Nullable(...)` targets — except top-l
 (a nested `ROW` may be nullable against ClickHouse's experimental `Nullable(Tuple(...))`).
 `LowCardinality` is transparent; `SimpleAggregateFunction(f, T)` matches as `T`, top-level only (ClickHouse
 does not aggregate it inside a composite).
+
+#### Exact numbers
+
+Before a row reaches the sink, Flink casts each value of the query to the sink column's declared type.
+A cast to `DECIMAL(p, s)` rounds a value with more fractional digits and turns one with more integer
+digits into `NULL`, without an error. The sink cannot detect either.
+
+To store numbers exactly or fail, declare the column `STRING` and cast in the query:
+
+```sql
+INSERT INTO ch_orders SELECT id, CAST(amount AS STRING) FROM src;
+```
+
+The sink parses the text and fails the job, naming the column and value, if it does not fit the
+ClickHouse column as it is. ClickHouse still receives a number. Flink never casts a number to `STRING`
+by itself, so a forgotten `CAST` fails at planning. Cast the original value: in
+`CAST(CAST(amount AS DECIMAL(10, 2)) AS STRING)` the inner cast has already lost the digits.
 
 Notes for SQL users:
 - Operator names are planner-generated (e.g. `Sink: ch_events[3]`), which affects metric
@@ -287,6 +304,7 @@ INSERT INTO ch.analytics.events SELECT event_id, amount, created_at FROM kafka_s
 |---|---|---|
 | `url`, `username`, `password` | required, required, `''` | the connection, as for a table |
 | `default-database` | `default` | the database that is current after `USE CATALOG`; it must exist |
+| `exact-numbers` | `false` | `true` derives every `Decimal` and unsigned column as `STRING`, so that a number is stored exactly or fails the job, see below; not available as an `OPTIONS` hint |
 | any other [connector option](#connector-options) except `database` and `table` | | becomes the default of every table of the catalog; an `/*+ OPTIONS(...) */` hint overrides it per statement |
 
 `DEFAULT` is a reserved word in Flink SQL, so ClickHouse's `default` database is written in
@@ -298,20 +316,19 @@ statement reads ClickHouse again, so a table created or altered there shows at o
 shows what its ClickHouse user may see: a database or table the user holds no grant on is neither
 listed nor found.
 
-The derived schema is the one you would declare by hand:
+The derived schema:
 
 | ClickHouse column type | Flink SQL type |
 |---|---|
 | `Bool` | `BOOLEAN` |
 | `Int8` / `Int16` / `Int32` / `Int64` | `TINYINT` / `SMALLINT` / `INT` / `BIGINT` |
-| `UInt8` / `UInt16` / `UInt32` / `UInt64` | `SMALLINT` / `INT` / `BIGINT` / `DECIMAL(20, 0)` |
-| `Int128`, `Int256`, `UInt128`, `UInt256` | `DECIMAL(38, 0)` |
+| `UInt8` / `UInt16` / `UInt32` / `UInt64` | `SMALLINT` / `INT` / `BIGINT` / `DECIMAL(20, 0)`; `STRING` with `exact-numbers` |
+| `Int128`, `Int256`, `UInt128`, `UInt256` | `STRING`, as Flink has no type for their range |
 | `Float32` / `Float64` | `FLOAT` / `DOUBLE` |
-| `Decimal(p, s)`, `Decimal32/64/128/256(s)` | `DECIMAL(p, s)`; beyond Flink's 38 digits the integer digits come first and the scale keeps the rest, at least `min(s, 6)`: `Decimal(76, 50)` is `DECIMAL(38, 12)`, `Decimal256(20)` is `DECIMAL(38, 6)`. Flink rounds inserted values to that smaller scale and turns a value with more integer digits than the derived type holds into NULL: a `Nullable` column stores the NULL, any other column fails the job. `'sink.strict-numeric-mapping' = 'true'` does not prevent either. Such a column is logged as a warning; to choose another precision and scale, declare the table with `CREATE TEMPORARY TABLE` |
+| `Decimal(p, s)`, `Decimal32/64/128/256(s)` | `DECIMAL(p, s)`; `STRING` beyond Flink's 38 digits and with `exact-numbers` |
 | `String`, `FixedString(n)`, `UUID`, `JSON` | `STRING` |
 | `Date`, `Date32` | `DATE` |
-| `DateTime`, `DateTime64(s)` | `TIMESTAMP(0)`, `TIMESTAMP(s)` — a wall clock in `sink.timezone` |
-| `DateTime('zone')`, `DateTime64(s, 'zone')` | `TIMESTAMP_LTZ(0)`, `TIMESTAMP_LTZ(s)` — an instant |
+| `DateTime`, `DateTime64(s)`, with or without a zone | `TIMESTAMP_LTZ(0)`, `TIMESTAMP_LTZ(s)` — an instant |
 | `Array(T)` | `ARRAY<t>` |
 | `Map(K, V)` | `MAP<k, v>` |
 | `Tuple(...)` | `ROW<...>`, its fields named after the Tuple's elements, or `f0`, `f1`, … for an unnamed Tuple |
@@ -321,9 +338,20 @@ A column is `NOT NULL` unless it is `Nullable(...)`. `Nullable(UInt8/16/32/64)` 
 that derives it nullable, which changes the schema `DESCRIBE` shows for such a table.
 `LowCardinality` and a top-level `SimpleAggregateFunction` are transparent.
 These are pairs of the [type mapping](#type-mapping) above, so its per-record range checks apply.
-No Flink type passes `'sink.strict-numeric-mapping' = 'true'` for an unsigned column, so with that
-option an `INSERT` into a table that has one is rejected at planning: leave the option off the
-catalog, or override it for a statement with `/*+ OPTIONS('sink.strict-numeric-mapping' = 'false') */`.
+
+A column derived as `STRING` takes a number as text: write `CAST(amount AS STRING)`, see
+[Exact numbers](#exact-numbers). By default only the columns Flink has no number type for are derived
+that way, and a value that does not fit a `DECIMAL` column is still rounded or turned into `NULL` by Flink;
+the catalog logs a warning naming such columns. With `'exact-numbers' = 'true'` the catalog derives every
+`Decimal` and unsigned column as `STRING`, so their values are stored exactly or fail the job.
+
+`'sink.strict-numeric-mapping' = 'true'` does not prevent that rounding. It rejects an `INSERT` into a table with
+an unsigned column at planning, unless `exact-numbers` is set too.
+
+Date-times are derived as instants, so `sink.timezone` has no effect on a catalog table. Flink casts a
+`TIMESTAMP` value inserted into one from the session's zone, `table.local-time-zone`, which defaults to the
+zone of the machine: set it when your `TIMESTAMP` values are in another zone. Fractional seconds beyond the
+column's scale are cut off.
 
 What the catalog does not do:
 - **It is read-only.** `CREATE`, `DROP` and `ALTER` of its databases, tables, views and functions

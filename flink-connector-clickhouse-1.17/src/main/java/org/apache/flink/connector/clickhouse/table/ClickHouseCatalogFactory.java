@@ -19,6 +19,7 @@ import static org.apache.flink.connector.clickhouse.table.ClickHouseConnectorOpt
 import static org.apache.flink.connector.clickhouse.table.ClickHouseConnectorOptions.TABLE;
 import static org.apache.flink.connector.clickhouse.table.ClickHouseConnectorOptions.URL;
 import static org.apache.flink.connector.clickhouse.table.catalog.ClickHouseCatalogOptions.DEFAULT_DATABASE;
+import static org.apache.flink.connector.clickhouse.table.catalog.ClickHouseCatalogOptions.EXACT_NUMBERS;
 
 /**
  * Flink SQL factory for {@code CREATE CATALOG ... WITH ('type' = 'clickhouse')}. Besides the
@@ -50,6 +51,7 @@ public class ClickHouseCatalogFactory implements CatalogFactory {
     public Set<ConfigOption<?>> optionalOptions() {
         Set<ConfigOption<?>> options = new ClickHouseDynamicTableSinkFactory().optionalOptions();
         options.add(DEFAULT_DATABASE);
+        options.add(EXACT_NUMBERS);
         return options;
     }
 
@@ -63,7 +65,7 @@ public class ClickHouseCatalogFactory implements CatalogFactory {
         validateAsTableOptions(metadataOptions);
 
         return new ClickHouseCatalog(context.getName(), helper.getOptions().get(DEFAULT_DATABASE),
-                tableOptions, new CatalogPlanningMetadataClient(metadataOptions), new ClickHouseDynamicTableSinkFactory());
+                helper.getOptions().get(EXACT_NUMBERS), tableOptions, new CatalogPlanningMetadataClient(metadataOptions), new ClickHouseDynamicTableSinkFactory());
     }
 
     /** What every table of the catalog is returned with, short of its own database and table. */

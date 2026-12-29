@@ -41,8 +41,8 @@ class CatalogSchemaDeriverTest {
         return new TableSchema(columns);
     }
 
-    private static LogicalType derived(String clickHouseType) {
-        return CatalogSchemaDeriver.derive(clickHouseSchema(clickHouseType), TABLE)
+    private static LogicalType derived(String clickHouseType, boolean exactNumbers) {
+        return CatalogSchemaDeriver.derive(clickHouseSchema(clickHouseType), TABLE, exactNumbers)
                 .getColumnDataTypes().get(0).getLogicalType();
     }
 
@@ -57,37 +57,36 @@ class CatalogSchemaDeriverTest {
             {"Int16",                                             "SMALLINT NOT NULL"},
             {"Int32",                                             "INT NOT NULL"},
             {"Int64",                                             "BIGINT NOT NULL"},
-            {"Int128",                                            "DECIMAL(38, 0) NOT NULL"},
-            {"Int256",                                            "DECIMAL(38, 0) NOT NULL"},
+            {"Int128",                                            "STRING NOT NULL"},
+            {"Int256",                                            "STRING NOT NULL"},
             // unsigned: the narrowest signed Flink type holding the whole range
             {"UInt8",                                             "SMALLINT NOT NULL"},
             {"UInt16",                                            "INT NOT NULL"},
             {"UInt32",                                            "BIGINT NOT NULL"},
             {"UInt64",                                            "DECIMAL(20, 0) NOT NULL"},
-            {"UInt128",                                           "DECIMAL(38, 0) NOT NULL"},
-            {"UInt256",                                           "DECIMAL(38, 0) NOT NULL"},
+            {"UInt128",                                           "STRING NOT NULL"},
+            {"UInt256",                                           "STRING NOT NULL"},
             {"Float32",                                           "FLOAT NOT NULL"},
             {"Float64",                                           "DOUBLE NOT NULL"},
             {"Decimal(18, 4)",                                    "DECIMAL(18, 4) NOT NULL"},
             {"Decimal32(2)",                                      "DECIMAL(9, 2) NOT NULL"},
             {"Decimal64(4)",                                      "DECIMAL(18, 4) NOT NULL"},
             {"Decimal128(10)",                                    "DECIMAL(38, 10) NOT NULL"},
-            // beyond Flink's 38 digits the integer digits come first, and the scale keeps at least min(s, 6)
-            {"Decimal(76, 50)",                                   "DECIMAL(38, 12) NOT NULL"},
-            {"Decimal(76, 38)",                                   "DECIMAL(38, 6) NOT NULL"},
-            {"Decimal256(20)",                                    "DECIMAL(38, 6) NOT NULL"},
-            {"Decimal(50, 2)",                                    "DECIMAL(38, 2) NOT NULL"},
+            // beyond Flink's 38 digits only text carries every value
+            {"Decimal(39, 2)",                                    "STRING NOT NULL"},
+            {"Nullable(Decimal(76, 50))",                         "STRING"},
+            {"Decimal256(20)",                                    "STRING NOT NULL"},
             {"String",                                            "STRING NOT NULL"},
             {"FixedString(8)",                                    "STRING NOT NULL"},
             {"UUID",                                              "STRING NOT NULL"},
             {"JSON",                                              "STRING NOT NULL"},
             {"Date",                                              "DATE NOT NULL"},
             {"Date32",                                            "DATE NOT NULL"},
-            // a column naming its zone is an instant, one without is a wall clock
-            {"DateTime",                                          "TIMESTAMP(0) NOT NULL"},
+            // an instant, whether or not the column names a zone
+            {"DateTime",                                          "TIMESTAMP_LTZ(0) NOT NULL"},
             {"DateTime('UTC')",                                   "TIMESTAMP_LTZ(0) NOT NULL"},
-            {"DateTime64(3)",                                     "TIMESTAMP(3) NOT NULL"},
-            {"DateTime64(9)",                                     "TIMESTAMP(9) NOT NULL"},
+            {"DateTime64(3)",                                     "TIMESTAMP_LTZ(3) NOT NULL"},
+            {"DateTime64(9)",                                     "TIMESTAMP_LTZ(9) NOT NULL"},
             {"DateTime64(6, 'Europe/Berlin')",                    "TIMESTAMP_LTZ(6) NOT NULL"},
             // wrappers: Nullable decides nullability, the others are transparent
             {"Nullable(Int32)",                                   "INT"},
@@ -101,7 +100,7 @@ class CatalogSchemaDeriverTest {
             {"Nullable(UInt16)",                                  "INT NOT NULL"},
             {"Nullable(UInt32)",                                  "BIGINT NOT NULL"},
             {"Nullable(UInt64)",                                  "DECIMAL(20, 0) NOT NULL"},
-            {"Nullable(UInt128)",                                 "DECIMAL(38, 0)"},
+            {"Nullable(UInt128)",                                 "STRING"},
             // composites: nullable where the nested column is, except a MAP key, which stays nullable as in Flink DDL
             {"Array(String)",                                     "ARRAY<STRING NOT NULL> NOT NULL"},
             {"Array(Nullable(UInt8))",                            "ARRAY<SMALLINT> NOT NULL"},
@@ -125,7 +124,30 @@ class CatalogSchemaDeriverTest {
     @ParameterizedTest(name = "{0} -> {1}")
     @MethodSource("counterparts")
     void everyWritableColumnDerivesItsFlinkCounterpart(String clickHouseType, String flinkType) {
-        assertEquals(flink(flinkType), derived(clickHouseType));
+        assertEquals(flink(flinkType), derived(clickHouseType, false));
+    }
+
+    /** Text for every number an implicit cast could change; the types Flink casts nothing wider to stay as they are. */
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', value = {
+            "Decimal(10, 2)                              | STRING NOT NULL",
+            "Nullable(Decimal(10, 2))                    | STRING",
+            "Decimal(76, 20)                             | STRING NOT NULL",
+            "UInt8                                       | STRING NOT NULL",
+            "UInt16                                      | STRING NOT NULL",
+            "UInt32                                      | STRING NOT NULL",
+            "Nullable(UInt64)                            | STRING NOT NULL",
+            "UInt256                                     | STRING NOT NULL",
+            "SimpleAggregateFunction(sum, Decimal(38, 2)) | STRING NOT NULL",
+            "Array(Nullable(Decimal(10, 2)))             | ARRAY<STRING> NOT NULL",
+            "Map(Decimal(10, 2), UInt8)                  | MAP<STRING, STRING NOT NULL> NOT NULL",
+            "Tuple(a UInt64, b Int32)                    | ROW<a STRING NOT NULL, b INT NOT NULL> NOT NULL",
+            "Int8                                        | TINYINT NOT NULL",
+            "Int64                                       | BIGINT NOT NULL",
+            "Float64                                     | DOUBLE NOT NULL",
+            "DateTime64(3)                               | TIMESTAMP_LTZ(3) NOT NULL"})
+    void exactNumbersDerivesTextForNumbersFlinkCouldChange(String clickHouseType, String flinkType) {
+        assertEquals(flink(flinkType), derived(clickHouseType, true));
     }
 
     /** The scalars the round trip below is built from: one spelling of every writable scalar type. */
@@ -183,13 +205,15 @@ class CatalogSchemaDeriverTest {
     @MethodSource("writableColumns")
     void everyDerivedSchemaPassesTheSinksOwnResolution(String clickHouseType) {
         TableSchema clickHouseSchema = clickHouseSchema(clickHouseType);
-        ResolvedSchema flinkSchema = CatalogSchemaDeriver.derive(clickHouseSchema, TABLE);
+        for (boolean exactNumbers : new boolean[] {false, true}) {
+            ResolvedSchema flinkSchema = CatalogSchemaDeriver.derive(clickHouseSchema, TABLE, exactNumbers);
 
-        List<ResolvedColumnMapping> mappings = SchemaResolver.resolve(flinkSchema, clickHouseSchema,
-                new SchemaResolverOptions("analytics", "events", ZoneOffset.UTC, false));
+            List<ResolvedColumnMapping> mappings = SchemaResolver.resolve(flinkSchema, clickHouseSchema,
+                    new SchemaResolverOptions("analytics", "events", ZoneOffset.UTC, false, exactNumbers));
 
-        assertEquals(List.of("c0"), mappings.stream().map(ResolvedColumnMapping::columnName).collect(Collectors.toList()));
-        assertEquals(clickHouseType, mappings.get(0).typeExpression());
+            assertEquals(List.of("c0"), mappings.stream().map(ResolvedColumnMapping::columnName).collect(Collectors.toList()));
+            assertEquals(clickHouseType, mappings.get(0).typeExpression());
+        }
     }
 
     private static final String[][] UNWRITABLE = {
@@ -216,7 +240,7 @@ class CatalogSchemaDeriverTest {
     @MethodSource("unwritable")
     void aColumnTheSinkCannotWriteFailsTheTableNamingIt(String clickHouseType, String reason) {
         ValidationException e = assertThrows(ValidationException.class,
-                () -> CatalogSchemaDeriver.derive(clickHouseSchema("Int64", clickHouseType), TABLE));
+                () -> CatalogSchemaDeriver.derive(clickHouseSchema("Int64", clickHouseType), TABLE, false));
         assertTrue(e.getMessage().contains("'c1 " + clickHouseType + "'"), e.getMessage());
         assertTrue(e.getMessage().contains(TABLE), e.getMessage());
         assertTrue(e.getMessage().contains(reason), e.getMessage());
@@ -227,30 +251,10 @@ class CatalogSchemaDeriverTest {
     @Test
     void aTopLevelNullableTupleFailsTheTableNamingIt() {
         ValidationException e = assertThrows(ValidationException.class,
-                () -> CatalogSchemaDeriver.derive(clickHouseSchema("Int64", "Nullable(Tuple(a Int32))"), TABLE));
+                () -> CatalogSchemaDeriver.derive(clickHouseSchema("Int64", "Nullable(Tuple(a Int32))"), TABLE, false));
         assertTrue(e.getMessage().contains("'c1 Nullable(Tuple(a Int32)"), e.getMessage());
         assertTrue(e.getMessage().contains(TABLE), e.getMessage());
         assertTrue(e.getMessage().contains("a top-level Nullable(Tuple(...)) has no write path"), e.getMessage());
-    }
-
-    @ParameterizedTest(name = "{0} -> {1}")
-    @CsvSource(delimiter = '|', value = {
-            "Decimal(76, 18)                                          | true",
-            "Nullable(Decimal(76, 50))                                | true",
-            "SimpleAggregateFunction(anyLast, Decimal(76, 18))        | true",
-            "Array(Decimal(76, 18))                                   | true",
-            "Map(String, Decimal(76, 18))                             | true",
-            "Tuple(a Int32, b Array(Decimal(76, 18)))                 | true",
-            "Decimal(38, 18)                                          | false",
-            "Decimal(50, 2)                                           | true",
-            "Nullable(Decimal(76, 6))                                 | true",
-            "Decimal(76, 0)                                           | true",
-            "UInt256                                                  | false",
-            "DateTime64(9)                                            | false",
-            "JSON(price Decimal(76, 20))                              | false",
-            "Array(JSON(price Decimal(76, 20)))                       | false"})
-    void aDecimalDerivedWithFewerDigitsIsDetected(String clickHouseType, boolean narrowed) {
-        assertEquals(narrowed, CatalogTypeDeriver.narrowsDecimal(ClickHouseColumn.of("c", clickHouseType)));
     }
 
     /** A typed path is a nested column to client-v2, yet the JSON column is written as one string. */
@@ -262,7 +266,7 @@ class CatalogSchemaDeriverTest {
             "Array(JSON(ip IPv4))"})
     void aJsonColumnDerivesWhateverItsTypedPathsAre(String clickHouseType) {
         TableSchema clickHouseSchema = clickHouseSchema(clickHouseType);
-        ResolvedSchema flinkSchema = CatalogSchemaDeriver.derive(clickHouseSchema, TABLE);
+        ResolvedSchema flinkSchema = CatalogSchemaDeriver.derive(clickHouseSchema, TABLE, false);
 
         List<ResolvedColumnMapping> mappings = SchemaResolver.resolve(flinkSchema, clickHouseSchema,
                 new SchemaResolverOptions("analytics", "events", ZoneOffset.UTC, false));
@@ -280,7 +284,7 @@ class CatalogSchemaDeriverTest {
         setDefault(schema, "alias", ClickHouseColumn.DefaultValue.ALIAS);
         setDefault(schema, "ephemeral", ClickHouseColumn.DefaultValue.EPHEMERAL);
 
-        assertEquals(List.of("id", "with_default"), CatalogSchemaDeriver.derive(schema, TABLE).getColumnNames());
+        assertEquals(List.of("id", "with_default"), CatalogSchemaDeriver.derive(schema, TABLE, false).getColumnNames());
     }
 
     private static void setDefault(TableSchema schema, String column, ClickHouseColumn.DefaultValue kind) {
@@ -294,7 +298,7 @@ class CatalogSchemaDeriverTest {
         TableSchema schema = clickHouseSchema("Int64", "Enum8('a' = 1)");
         setDefault(schema, "c1", ClickHouseColumn.DefaultValue.MATERIALIZED);
 
-        assertEquals(List.of("c0"), CatalogSchemaDeriver.derive(schema, TABLE).getColumnNames());
+        assertEquals(List.of("c0"), CatalogSchemaDeriver.derive(schema, TABLE, false).getColumnNames());
     }
 
     /** With the default {@code flatten_nested = 1} a Nested column arrives as dotted Array columns. */
@@ -305,7 +309,7 @@ class CatalogSchemaDeriverTest {
                 ClickHouseColumn.of("n.a", "Array(Int32)"),
                 ClickHouseColumn.of("n.b", "Array(String)")));
 
-        ResolvedSchema derived = CatalogSchemaDeriver.derive(schema, TABLE);
+        ResolvedSchema derived = CatalogSchemaDeriver.derive(schema, TABLE, false);
 
         assertEquals(List.of("id", "n.a", "n.b"), derived.getColumnNames());
         assertEquals(flink("ARRAY<INT NOT NULL> NOT NULL"), derived.getColumnDataTypes().get(1).getLogicalType());
@@ -317,7 +321,7 @@ class CatalogSchemaDeriverTest {
                 ClickHouseColumn.of("id", "Int64"),
                 ClickHouseColumn.of("__clickhouse_raw__", "String")));
 
-        ValidationException e = assertThrows(ValidationException.class, () -> CatalogSchemaDeriver.derive(schema, TABLE));
+        ValidationException e = assertThrows(ValidationException.class, () -> CatalogSchemaDeriver.derive(schema, TABLE, false));
         assertTrue(e.getMessage().contains("'__clickhouse_raw__'"), e.getMessage());
         assertTrue(e.getMessage().contains(TABLE), e.getMessage());
         assertTrue(e.getMessage().contains("reserved payload key"), e.getMessage());

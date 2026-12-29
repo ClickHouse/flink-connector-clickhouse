@@ -17,4 +17,13 @@ public final class ClickHouseCatalogOptions {
             .stringType()
             .defaultValue("default")
             .withDescription("ClickHouse database that is current after USE CATALOG; it must exist.");
+
+    /** Catalog-only: it shapes the derived types, which an OPTIONS hint comes too late for. */
+    public static final ConfigOption<Boolean> EXACT_NUMBERS = ConfigOptions
+            .key("exact-numbers")
+            .booleanType()
+            .defaultValue(false)
+            .withDescription("Derive every Decimal and unsigned integer column as STRING, so that a number is stored "
+                    + "exactly or fails the job. By default Flink casts a number to the column's type before the sink "
+                    + "sees it, which rounds a DECIMAL or turns it into NULL.");
 }
