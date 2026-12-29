@@ -49,18 +49,23 @@ final class CatalogTypeDeriver {
         return flinkType;
     }
 
-    /** True iff a Decimal at any nesting level of a writable {@code column} is derived with a smaller scale than it has. */
-    static boolean reducesDecimalScale(ClickHouseColumn column) {
+    /** True iff a Decimal at any nesting level of a writable {@code column} has more digits than its derived type. */
+    static boolean narrowsDecimal(ClickHouseColumn column) {
         ClickHouseColumn target = unwrapSimpleAggregateFunction(column);
         switch (target.getDataType()) {
             // Only these derive their nested columns; a JSON column's typed paths are nested columns too.
             case Array:
             case Map:
             case Tuple:
-                return target.getNestedColumns().stream().anyMatch(CatalogTypeDeriver::reducesDecimalScale);
+                return target.getNestedColumns().stream().anyMatch(CatalogTypeDeriver::narrowsDecimal);
+            case Decimal:
+            case Decimal32:
+            case Decimal64:
+            case Decimal128:
+            case Decimal256:
+                return target.getPrecision() > DecimalType.MAX_PRECISION;
             default:
-                LogicalType type = bareCounterpartOf(target);
-                return type instanceof DecimalType && ((DecimalType) type).getScale() < target.getScale();
+                return false;
         }
     }
 

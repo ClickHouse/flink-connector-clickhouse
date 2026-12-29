@@ -242,13 +242,15 @@ class CatalogSchemaDeriverTest {
             "Map(String, Decimal(76, 18))                             | true",
             "Tuple(a Int32, b Array(Decimal(76, 18)))                 | true",
             "Decimal(38, 18)                                          | false",
-            "Decimal(50, 2)                                           | false",
+            "Decimal(50, 2)                                           | true",
+            "Nullable(Decimal(76, 6))                                 | true",
+            "Decimal(76, 0)                                           | true",
             "UInt256                                                  | false",
             "DateTime64(9)                                            | false",
             "JSON(price Decimal(76, 20))                              | false",
             "Array(JSON(price Decimal(76, 20)))                       | false"})
-    void aDecimalDerivedWithASmallerScaleIsDetected(String clickHouseType, boolean reduced) {
-        assertEquals(reduced, CatalogTypeDeriver.reducesDecimalScale(ClickHouseColumn.of("c", clickHouseType)));
+    void aDecimalDerivedWithFewerDigitsIsDetected(String clickHouseType, boolean narrowed) {
+        assertEquals(narrowed, CatalogTypeDeriver.narrowsDecimal(ClickHouseColumn.of("c", clickHouseType)));
     }
 
     /** A typed path is a nested column to client-v2, yet the JSON column is written as one string. */

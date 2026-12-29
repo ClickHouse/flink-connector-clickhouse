@@ -41,10 +41,11 @@ public final class CatalogSchemaDeriver {
             checkNotReservedName(column, qualifiedTable);
             LogicalType type = flinkType(column, qualifiedTable);
             columns.add(Column.physical(column.getColumnName(), TypeConversions.fromLogicalToDataType(type)));
-            if (CatalogTypeDeriver.reducesDecimalScale(column)) {
-                LOG.warn("ClickHouse column '{} {}' of {} is derived as {}, which keeps fewer fractional digits "
-                        + "than the column — Flink rounds inserted values to that scale. Declare the table with "
-                        + "CREATE TEMPORARY TABLE to choose another scale.",
+            if (CatalogTypeDeriver.narrowsDecimal(column)) {
+                LOG.warn("ClickHouse column '{} {}' of {} is derived as {}, which has fewer digits than the "
+                        + "column — Flink rounds inserted values to that scale and turns a value with too many "
+                        + "integer digits into NULL. Declare the table with CREATE TEMPORARY TABLE to choose "
+                        + "another precision and scale.",
                         column.getColumnName(), column.getOriginalTypeName(), qualifiedTable,
                         type.asSummaryString());
             }
