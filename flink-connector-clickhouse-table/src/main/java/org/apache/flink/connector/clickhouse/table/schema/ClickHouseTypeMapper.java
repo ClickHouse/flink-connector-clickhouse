@@ -129,6 +129,9 @@ public final class ClickHouseTypeMapper {
     static final long DATETIME64_MAX_EPOCH_SECOND =
             LocalDate.of(2299, 12, 31).atTime(23, 59, 59).toEpochSecond(ZoneOffset.UTC);
 
+    /** Parsing is quadratic in the digit count, so a longer text is refused unparsed; every value that fits is far shorter. */
+    static final int MAX_NUMBER_TEXT_LENGTH = 1000;
+
     private static final Map<LogicalTypeRoot, TypeMappingRule> RULES = buildRules();
 
     private ClickHouseTypeMapper() {}
@@ -589,6 +592,11 @@ public final class ClickHouseTypeMapper {
 
     /** Without trailing zeros, so that scale and digits are those the value needs. */
     private static BigDecimal parseNumber(String text, String columnPathText) {
+        if (text.length() > MAX_NUMBER_TEXT_LENGTH) {
+            throw new IllegalArgumentException(String.format(
+                    "Column '%s': value of %d characters is too long to be a number (limit %d)",
+                    columnPathText, text.length(), MAX_NUMBER_TEXT_LENGTH));
+        }
         try {
             return new BigDecimal(text).stripTrailingZeros();
         } catch (ArithmeticException | NumberFormatException e) {
