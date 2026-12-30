@@ -191,7 +191,7 @@ class SchemaResolverTest {
     void unsupportedTargetIsReportedBeforeNullability() {
         ResolvedSchema schema = ResolvedSchema.of(Column.physical("status", DataTypes.STRING()));
         ValidationException e = assertThrows(ValidationException.class, () ->
-                SchemaResolver.resolve(schema, clickHouseSchema("status Enum8('a' = 1)"), options(false)));
+                SchemaResolver.resolve(schema, clickHouseSchema("status Variant(String, Int32)"), options(false)));
         assertTrue(e.getMessage().contains("not yet supported"), e.getMessage());
         assertFalse(e.getMessage().contains("is not Nullable"), e.getMessage());
     }

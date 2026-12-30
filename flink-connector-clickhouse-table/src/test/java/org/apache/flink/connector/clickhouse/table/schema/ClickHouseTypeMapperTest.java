@@ -1,5 +1,8 @@
 package org.apache.flink.connector.clickhouse.table.schema;
 
+import java.io.ByteArrayOutputStream;
+import java.io.ObjectOutputStream;
+
 import com.clickhouse.data.ClickHouseColumn;
 
 import org.apache.flink.connector.clickhouse.table.data.ValueConverter;
@@ -365,13 +368,44 @@ class ClickHouseTypeMapperTest {
     }
 
     @Test
-    void enumTargetIsExplicitlyUnsupported() {
-        TypeMappingException e = assertThrows(TypeMappingException.class,
-                () -> ClickHouseTypeMapper.converterFor(
-                        new VarCharType(false, VarCharType.MAX_LENGTH),
-                        col("Enum8('new' = 1, 'done' = 2)"), LENIENT, "c"));
-        assertEquals(TypeMappingException.Kind.TARGET_UNSUPPORTED, e.getKind());
-        assertTrue(e.getMessage().contains("issue #43"), e.getMessage());
+    void stringCanBeWrittenToEnum8AndEnum16() {
+        ValueConverter enum8 = ClickHouseTypeMapper.converterFor(
+                new VarCharType(false, VarCharType.MAX_LENGTH),
+                col("Enum8('PENDING' = 1, 'DONE' = 2)"), LENIENT, "status");
+        ValueConverter enum16 = ClickHouseTypeMapper.converterFor(
+                new VarCharType(false, VarCharType.MAX_LENGTH),
+                col("Enum16('PENDING' = 1000, 'DONE' = 2000)"), LENIENT, "status");
+
+        assertEquals(1, enum8.convert(StringData.fromString("PENDING")));
+        assertEquals(2, enum8.convert(StringData.fromString("DONE")));
+        assertEquals(1000, enum16.convert(StringData.fromString("PENDING")));
+        assertEquals(2000, enum16.convert(StringData.fromString("DONE")));
+    }
+
+    @Test
+    void enumConverterIsSerializable() throws Exception {
+        ValueConverter converter = ClickHouseTypeMapper.converterFor(
+                new VarCharType(false, VarCharType.MAX_LENGTH),
+                col("Enum8('PENDING' = 1, 'DONE' = 2)"), LENIENT, "status");
+
+        try (ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+             ObjectOutputStream output = new ObjectOutputStream(bytes)) {
+            output.writeObject(converter);
+        }
+    }
+
+    @Test
+    void unknownEnumLabelIsRejectedWithColumnAndValue() {
+        ValueConverter converter = ClickHouseTypeMapper.converterFor(
+                new VarCharType(false, VarCharType.MAX_LENGTH),
+                col("Enum8('PENDING' = 1, 'DONE' = 2)"), LENIENT, "status");
+
+        IllegalArgumentException e = assertThrows(
+                IllegalArgumentException.class,
+                () -> converter.convert(StringData.fromString("UNKNOWN")));
+
+        assertTrue(e.getMessage().contains("status"), e.getMessage());
+        assertTrue(e.getMessage().contains("UNKNOWN"), e.getMessage());
     }
 
     @Test

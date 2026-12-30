@@ -79,6 +79,7 @@ public final class ClickHouseTypeMapper {
             ClickHouseDataType.Decimal, ClickHouseDataType.Decimal32, ClickHouseDataType.Decimal64,
             ClickHouseDataType.Decimal128, ClickHouseDataType.Decimal256,
             ClickHouseDataType.String, ClickHouseDataType.FixedString,
+            ClickHouseDataType.Enum8, ClickHouseDataType.Enum16,
             ClickHouseDataType.UUID, ClickHouseDataType.JSON,
             ClickHouseDataType.Date, ClickHouseDataType.Date32,
             ClickHouseDataType.DateTime, ClickHouseDataType.DateTime64,
@@ -173,9 +174,6 @@ public final class ClickHouseTypeMapper {
 
     private static String unsupportedTargetReason(ClickHouseDataType type) {
         switch (type) {
-            case Enum8:
-            case Enum16:
-                return "see issue #43";
             case Variant:
                 return "see issue #60";
             case Time:
@@ -504,8 +502,11 @@ public final class ClickHouseTypeMapper {
                 return buildFixedStringConverter(target.getPrecision(), columnPathText);
             case UUID:
                 return buildUuidConverter(columnPathText);
+            case Enum8:
+            case Enum16:
+                return buildEnumConverter(target, columnPathText);
             default:
-                throw noConversion(flinkType, "String, FixedString(n), UUID, JSON");
+                throw noConversion(flinkType, "String, FixedString(n), Enum8, Enum16, UUID, JSON");
         }
     }
 
@@ -531,6 +532,29 @@ public final class ClickHouseTypeMapper {
             }
         }
         return text.length();
+    }
+
+    private static ValueConverter buildEnumConverter(
+            ClickHouseColumn target, String columnPathText) {
+        String[] names = target.getEnumConstants().getNames();
+        int[] values = target.getEnumConstants().getValues();
+        Map<String, Integer> enumValues = new LinkedHashMap<>();
+        for (int i = 0; i < names.length; i++) {
+            enumValues.put(names[i], values[i]);
+        }
+        Map<String, Integer> immutableEnumValues = Map.copyOf(enumValues);
+        String targetType = target.getDataType().name();
+
+        return value -> {
+            String label = value.toString();
+            Integer enumValue = immutableEnumValues.get(label);
+            if (enumValue == null) {
+                throw new IllegalArgumentException(
+                        "Column '" + columnPathText + "': unknown "
+                                + targetType + " label: " + label);
+            }
+            return enumValue;
+        };
     }
 
     private static ValueConverter buildUuidConverter(String columnPathText) {
