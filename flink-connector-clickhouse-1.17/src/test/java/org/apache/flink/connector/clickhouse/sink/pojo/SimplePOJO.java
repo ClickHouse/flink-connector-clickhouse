@@ -578,7 +578,7 @@ public class SimplePOJO implements java.io.Serializable {
 
     public static String createTableSQL(String database, String tableName, int partsToThrowInsert) {
         String createTable = createTableSQL(database, tableName);
-        return createTable.trim().substring(0, createTable.trim().length() - 1) + " " + String.format("SETTINGS parts_to_throw_insert = %d;", partsToThrowInsert);
+        return createTable.trim().substring(0, createTable.trim().length() - 1) + " " + String.format("SETTINGS parts_to_throw_insert = %d, enable_block_number_column = 1;", partsToThrowInsert);
     }
 
     public static String createTableSQL(String database, String tableName) {
