@@ -1,1 +1,4 @@
+# Default owner for everything; more specific rules below take precedence.
+*  @ClickHouse/integrations-ecosystem
+
 version.txt @ClickHouse/integrations-ecosystem
