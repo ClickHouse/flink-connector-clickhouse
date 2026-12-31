@@ -10,6 +10,8 @@ import org.apache.flink.connector.clickhouse.table.data.ValueConverter;
 import org.apache.flink.table.api.ValidationException;
 import org.apache.flink.table.catalog.ResolvedSchema;
 import org.apache.flink.table.data.RowData;
+import org.apache.flink.table.types.logical.LogicalType;
+import org.apache.flink.table.types.logical.LogicalTypeRoot;
 import org.apache.flink.table.types.logical.RowType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -56,6 +58,7 @@ public final class SchemaResolver {
         TypeMappingOptions typeMapping = options.typeMapping();
 
         List<ResolvedColumnMapping> mappings = new ArrayList<>();
+        List<String> decimals = new ArrayList<>();
         List<RowType.RowField> fields = physicalRowType(flinkSchema).getFields();
         for (int i = 0; i < fields.size(); i++) {
             RowType.RowField field = fields.get(i);
@@ -74,6 +77,12 @@ public final class SchemaResolver {
                 continue;
             }
             mappings.add(resolveColumn(i, field, column, typeMapping));
+            if (carriesDecimal(field.getType())) {
+                decimals.add(field.getName());
+            }
+        }
+        if (options.strictNumericMapping) {
+            warnOnDecimals(decimals, qualifiedTable);
         }
 
         warnOnOmittedColumnsWithoutDefaults(clickHouseSchema, mappedNames(mappings), qualifiedTable);
@@ -192,6 +201,22 @@ public final class SchemaResolver {
                     + "type default (0/''/empty).",
                     column.getColumnName(), column.getOriginalTypeName(), qualifiedTable);
         }
+    }
+
+    /** Flink casts a query's value to the declared DECIMAL before the sink, so no check here can see what that lost. */
+    private static void warnOnDecimals(List<String> decimals, String qualifiedTable) {
+        if (!decimals.isEmpty()) {
+            LOG.warn("'sink.strict-numeric-mapping' cannot protect the DECIMAL columns {} of {}: Flink rounds a value "
+                    + "with more fractional digits and turns one with more integer digits into NULL before the sink "
+                    + "sees it. Declare them STRING to fail on such values instead; for a catalog table, set "
+                    + "'exact-numbers' on the catalog.", decimals, qualifiedTable);
+        }
+    }
+
+    /** True iff {@code type} is or contains a DECIMAL. */
+    static boolean carriesDecimal(LogicalType type) {
+        return type.getTypeRoot() == LogicalTypeRoot.DECIMAL
+                || type.getChildren().stream().anyMatch(SchemaResolver::carriesDecimal);
     }
 
     private static boolean isRequired(ClickHouseColumn column) {

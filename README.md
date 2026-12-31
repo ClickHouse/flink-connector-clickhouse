@@ -26,7 +26,7 @@ Table of Contents
 This is a repo of ClickHouse official Apache Flink Connector supported by the ClickHouse team.
 The connector supports two main Apache Flink APIs: 
 - DataStream API
-- Table API / Flink SQL (inserts only, no updates or deletes)
+- Table API / Flink SQL (inserts only, no updates or deletes), with a read-only catalog
 
 ## Supported Flink Versions
 
@@ -202,7 +202,7 @@ Connection options (required unless noted): `url`, `username`, `password` (defau
 |---|---|---|
 | `sink.timezone` | `UTC` | zone in which `TIMESTAMP` (no time zone) wall-clock values are interpreted; DST gap wall clocks shift forward, ambiguous fall-back wall clocks take the earlier offset |
 | `sink.ignore-unknown-flink-columns` | `false` | `true` drops Flink columns absent from the ClickHouse table instead of failing |
-| `sink.strict-numeric-mapping` | `false` | `true` rejects at planning every numeric type pair whose values may not all fit the column (a narrower or unsigned integer column, a `DECIMAL(p,0)` at an integer's digit boundary or into an unsigned integer), instead of range-checking each value at write time; lossless widening stays allowed |
+| `sink.strict-numeric-mapping` | `false` | `true` rejects at planning every numeric type pair whose values may not all fit the column (a narrower or unsigned integer column, a `DECIMAL(p,0)` at an integer's digit boundary or into an unsigned integer), instead of range-checking each value at write time; lossless widening stays allowed. It does not see what Flink's own casts lose: declare a number column `STRING` for that ([Exact numbers](#exact-numbers)) |
 
 **Passthrough**: `clickhouse.client.<key>` options are forwarded to the ClickHouse client,
 `clickhouse.server.<key>` become per-query server settings. The connector sends
@@ -233,7 +233,7 @@ planning naming the column and both types.
 | `DECIMAL(p, s)` | a `Decimal(p', s')` it fits; with `s = 0` also any `Int8..Int256` / `UInt8..UInt256` whose digits cover `p` | boundary precisions (`DECIMAL(19, 0)` → `Int64`, `DECIMAL(20, 0)` → `UInt64`) and unsigned targets are range-checked per record |
 | `FLOAT` | `Float32`, `Float64` | |
 | `DOUBLE` | `Float64` | `Float32` would round — `CAST` to `FLOAT` to round explicitly |
-| `CHAR` / `VARCHAR` / `STRING` | `String`, `FixedString(n)`, `UUID`, `JSON` | `FixedString` length checked in UTF-8 bytes per record, whatever the declared Flink length (Flink does not enforce it by default); `UUID` text checked per record |
+| `CHAR(n)` / `VARCHAR(n)` / `STRING` | `String`, `FixedString(n)`, `UUID`, `JSON`; `STRING` only: `Decimal(p, s)`, `Int128`, `Int256`, `UInt8..UInt256` | a number is stored exactly or fails the job, see [Exact numbers](#exact-numbers); `FixedString` length checked in UTF-8 bytes per record, whatever the declared Flink length (by default Flink enforces that only when it casts a value); `UUID` text checked per record |
 | `DATE` | `Date`, `Date32` | range-checked per record: `Date` 1970-01-01..2149-06-06, `Date32` 1900-01-01..2299-12-31 |
 | `TIMESTAMP(p)` / `TIMESTAMP_LTZ(p)` | `DateTime` (`p = 0`), `DateTime64(s >= p)` | range-checked per record: `DateTime` 1970-01-01..2106-02-07, `DateTime64` 1900-01-01..2299-12-31 (2262-04-11 at scale 9). Flink's default `TIMESTAMP` is precision 6 — declare `TIMESTAMP(3)` for `DateTime64(3)`. `TIMESTAMP` is a wall clock in `sink.timezone`; `TIMESTAMP_LTZ` an instant |
 | `ARRAY<t>` | `Array(T)` | nullable elements need `Array(Nullable(T))` |
@@ -251,6 +251,24 @@ Everywhere: nullable Flink columns need `Nullable(...)` targets — except top-l
 `LowCardinality` is transparent; `SimpleAggregateFunction(f, T)` matches as `T`, top-level only (ClickHouse
 does not aggregate it inside a composite).
 
+#### Exact numbers
+
+Before a row reaches the sink, Flink casts each value of the query to the sink column's declared type.
+A cast to `DECIMAL(p, s)` rounds a value with more fractional digits and turns one with more integer
+digits into `NULL`, without an error. The sink cannot detect either.
+
+To store numbers exactly or fail, declare the column `STRING` and cast in the query:
+
+```sql
+INSERT INTO ch_orders SELECT id, CAST(amount AS STRING) FROM src;
+```
+
+The sink parses the text and fails the job, naming the column and value, if it does not fit the
+ClickHouse column as it is. ClickHouse still receives a number. Flink never casts a number to `STRING`
+by itself, so a forgotten `CAST` fails at planning. A `CHAR(n)` or `VARCHAR(n)` column is rejected at planning,
+as a cast to such a type cuts or pads the text. Cast the original value: in
+`CAST(CAST(amount AS DECIMAL(10, 2)) AS STRING)` the inner cast has already lost the digits.
+
 Notes for SQL users:
 - Operator names are planner-generated (e.g. `Sink: ch_events[3]`), which affects metric
   identifiers; `numRecordsSend` counts at flush, so retried batches double-count versus
@@ -261,6 +279,100 @@ Notes for SQL users:
   both jars on the classpath fails with Flink's "multiple factories" error — keep only one.
 - SQL gateways without ClickHouse network access can deploy in application mode, where
   planning runs on the JobManager inside the data plane.
+
+### Catalog
+
+The connector also registers a read-only catalog, `'type' = 'clickhouse'`, that exposes the
+databases and tables of a ClickHouse server to Flink SQL. A table reached through it needs no
+`CREATE TABLE`: the catalog derives the Flink schema from the ClickHouse table and pre-fills the
+`'connector' = 'clickhouse'` options, and from there the insert is planned exactly as above.
+
+```sql
+CREATE CATALOG ch WITH (
+    'type'     = 'clickhouse',
+    'url'      = 'http://localhost:8123',
+    'username' = 'default',
+    'password' = ''
+    -- + optional 'default-database' and sink options, see below
+);
+
+SHOW TABLES IN ch.analytics;       -- the tables ClickHouse has right now
+DESCRIBE ch.analytics.events;      -- with their derived Flink schema
+INSERT INTO ch.analytics.events SELECT event_id, amount, created_at FROM kafka_src;
+```
+
+| Option | Default | Effect |
+|---|---|---|
+| `url`, `username`, `password` | required, required, `''` | the connection, as for a table |
+| `default-database` | `default` | the database that is current after `USE CATALOG`; it must exist |
+| `exact-numbers` | `false` | `true` derives every `Decimal` and unsigned column as `STRING`, so that a number is stored exactly or fails the job, see below; not available as an `OPTIONS` hint |
+| any other [connector option](#connector-options) except `database` and `table` | | becomes the default of every table of the catalog; an `/*+ OPTIONS(...) */` hint overrides it per statement |
+
+`DEFAULT` is a reserved word in Flink SQL, so ClickHouse's `default` database is written in
+back-quotes: ``ch.`default`.events``. Its tables need no path while it is the current database.
+
+`CREATE CATALOG` connects once, so a wrong endpoint, credential or default database fails there,
+and it checks every option the way a table's planning would. Nothing is cached afterwards: each
+statement reads ClickHouse again, so a table created or altered there shows at once. The catalog
+shows what its ClickHouse user may see: a database or table the user holds no grant on is neither
+listed nor found.
+
+The derived schema:
+
+| ClickHouse column type | Flink SQL type |
+|---|---|
+| `Bool` | `BOOLEAN` |
+| `Int8` / `Int16` / `Int32` / `Int64` | `TINYINT` / `SMALLINT` / `INT` / `BIGINT` |
+| `UInt8` / `UInt16` / `UInt32` / `UInt64` | `SMALLINT` / `INT` / `BIGINT` / `DECIMAL(20, 0)`; `STRING` with `exact-numbers` |
+| `Int128`, `Int256`, `UInt128`, `UInt256` | `STRING`, as Flink has no type for their range |
+| `Float32` / `Float64` | `FLOAT` / `DOUBLE` |
+| `Decimal(p, s)`, `Decimal32/64/128/256(s)` | `DECIMAL(p, s)`; `STRING` beyond Flink's 38 digits and with `exact-numbers` |
+| `String`, `FixedString(n)`, `UUID`, `JSON` | `STRING` |
+| `Date`, `Date32` | `DATE` |
+| `DateTime`, `DateTime64(s)`, with or without a zone | `TIMESTAMP_LTZ(0)`, `TIMESTAMP_LTZ(s)` — an instant |
+| `Array(T)` | `ARRAY<t>` |
+| `Map(K, V)` | `MAP<k, v>` |
+| `Tuple(...)` | `ROW<...>`, its fields named after the Tuple's elements, or `f0`, `f1`, … for an unnamed Tuple |
+
+A column is `NOT NULL` unless it is `Nullable(...)`. `Nullable(UInt8/16/32/64)` is derived
+`NOT NULL` for now, as the sink cannot write a null to it yet (issue #144); the release that fixes
+that derives it nullable, which changes the schema `DESCRIBE` shows for such a table.
+`LowCardinality` and a top-level `SimpleAggregateFunction` are transparent.
+These are pairs of the [type mapping](#type-mapping) above, so its per-record range checks apply.
+
+A column derived as `STRING` takes a number as text: write `CAST(amount AS STRING)`, see
+[Exact numbers](#exact-numbers). By default only the columns Flink has no number type for are derived
+that way, and a value that does not fit a `DECIMAL` column is still rounded or turned into `NULL` by Flink;
+the catalog logs a warning naming such columns. With `'exact-numbers' = 'true'` the catalog derives every
+`Decimal` and unsigned column as `STRING`, so their values are stored exactly or fail the job.
+
+`'sink.strict-numeric-mapping' = 'true'` does not prevent that rounding. It rejects an `INSERT` into a table with
+an unsigned column at planning, unless `exact-numbers` is set too.
+
+Date-times are derived as instants, so `sink.timezone` has no effect on a catalog table. Flink casts a
+`TIMESTAMP` value inserted into one from the session's zone, `table.local-time-zone`, which defaults to the
+zone of the machine: set it when your `TIMESTAMP` values are in another zone. Fractional seconds beyond the
+column's scale are cut off.
+
+What the catalog does not do:
+- **It is read-only.** `CREATE`, `DROP` and `ALTER` of its databases, tables, views and functions
+  are refused. Change tables in ClickHouse; keep Flink-only objects `TEMPORARY` or in another catalog.
+- **It is not readable.** The connector has no table source, so a `SELECT` from a catalog table
+  fails at planning.
+- **A table with a column the sink cannot write is not usable through it** — `Enum`, `IPv4/6`,
+  `Variant`, `Time`, a top-level `Nullable(Tuple(...))` and the rest of "Unsupported" above.
+  An `INSERT` fails naming the column; declare that table with `CREATE TEMPORARY TABLE` and
+  leave the column out. `DESCRIBE` shows such a column as `STRING`, with the reason as its comment.
+  A table whose schema the ClickHouse client cannot read, such as one with an `AggregateFunction(sumMap, ...)`
+  column, cannot be written either way.
+- **`MATERIALIZED`, `ALIAS` and `EPHEMERAL` columns are left out** of the schema, as no insert can
+  carry them. Every other column is in it, so a non-`Nullable` column must be given a value even
+  when it has a `DEFAULT` — to leave it to the server, declare the table by hand without it.
+- ClickHouse views are listed as tables; an insert into a plain view fails at the first flush,
+  when the server refuses it. A table whose name needs quoting in SQL (anything but
+  `[a-zA-Z_][a-zA-Z0-9_]*`) is listed but cannot be used.
+- The connection options, password included, are part of every table's options, so
+  `SHOW CREATE TABLE` on a catalog table prints them.
 
 ### Example
 
